@@ -1,0 +1,37 @@
+{
+  "name": "didwork-bifold-wallet",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@credo-ts/anoncreds": "0.7.5",
+    "@credo-ts/askar": "0.7.5",
+    "@credo-ts/core": "0.7.5",
+    "@credo-ts/didcomm": "0.7.5",
+    "@credo-ts/indy-vdr": "0.7.5",
+    "@credo-ts/react-native": "0.7.5",
+    "react": "^18.3.1",
+    "react-native": "0.75.4",
+    "react-native-get-random-values": "^1.11.0"
+  },
+  "devDependencies": {
+    "@types/react": "^18.3.12",
+    "typescript": "^5.6.3",
+    "vitest": "^2.1.5"
+  },
+  "bifoldIntegration": {
+    "baseRepository": "https://github.com/openwallet-foundation/bifold-wallet",
+    "nativeBindings": [
+      "@openwallet-foundation/askar-react-native",
+      "@hyperledger/anoncreds-react-native",
+      "@hyperledger/indy-vdr-react-native",
+      "react-native-camera / react-native-vision-camera",
+      "react-native-tts"
+    ],
+    "note": "Requires React Native development build (not Expo Go) due to native Credo/Askar/AnonCreds/IndyVDR JSI bindings."
+  }
+}

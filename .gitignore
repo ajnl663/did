@@ -1,0 +1,32 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+*.db
+*.sqlite3
+
+# Node
+node_modules/
+dist/
+build/
+.vite/
+
+# Env & Secrets
+.env
+.env.local
+.env.*.local
+*.pem
+*.key
+
+# IDE & OS
+.vscode/
+.idea/
+.DS_Store
+
+# Large / Upstream / Build Artifacts
+mobile/bifold-shell/
+infrastructure/indy-network/genesis.txn
+*.zip
+*.apk
+*.aab
+*.log

@@ -1,0 +1,43 @@
+services:
+  von-webserver:
+    image: ghcr.io/bcgov/von-network-base:py36-1.16-1
+    container_name: didwork-von-webserver
+    command: bash -c "sleep 5 && ./scripts/start_webserver.sh"
+    environment:
+      IP: 127.0.0.1
+      IPS: ""
+      DOCKERHOST: host.docker.internal
+      LOG_LEVEL: INFO
+      RUST_LOG: warning
+      GENESIS_URL: ""
+      LEDGER_SEED: "000000000000000000000000Trustee1"
+    ports:
+      - "9000:8000"
+    networks:
+      - indy_net
+
+  von-nodes:
+    image: ghcr.io/bcgov/von-network-base:py36-1.16-1
+    container_name: didwork-von-nodes
+    command: ./scripts/start_nodes.sh
+    environment:
+      IP: 127.0.0.1
+      IPS: ""
+      DOCKERHOST: host.docker.internal
+      LOG_LEVEL: INFO
+      RUST_LOG: warning
+    ports:
+      - "9701:9701"
+      - "9702:9702"
+      - "9703:9703"
+      - "9704:9704"
+      - "9705:9705"
+      - "9706:9706"
+      - "9707:9707"
+      - "9708:9708"
+    networks:
+      - indy_net
+
+networks:
+  indy_net:
+    driver: bridge

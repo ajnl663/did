@@ -1,0 +1,32 @@
+{
+  "name": "didwork-identity-service",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "tsx watch src/server.ts",
+    "build": "tsc",
+    "start": "node dist/server.js",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@credo-ts/anoncreds": "0.7.5",
+    "@credo-ts/askar": "0.7.5",
+    "@credo-ts/core": "0.7.5",
+    "@credo-ts/didcomm": "0.7.5",
+    "@credo-ts/indy-vdr": "0.7.5",
+    "@credo-ts/node": "0.7.5",
+    "@hyperledger/anoncreds-nodejs": "^0.4.0",
+    "@hyperledger/indy-vdr-nodejs": "^0.3.0",
+    "@openwallet-foundation/askar-nodejs": "^0.6.0",
+    "dotenv": "^16.4.7",
+    "express": "^4.21.1"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.0",
+    "@types/node": "^20.17.6",
+    "tsx": "^4.19.2",
+    "typescript": "^5.6.3",
+    "vitest": "^2.1.5"
+  }
+}
