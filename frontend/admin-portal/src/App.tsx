@@ -62,6 +62,8 @@ export default function App() {
   const [orgs, setOrgs] = useState<Organisation[]>([]);
   const [accreditations, setAccreditations] = useState<Accreditation[]>([]);
   const [schemas, setSchemas] = useState<{ id: string; name: string; version: string; credential_type: string }[]>([]);
+  const [bundles, setBundles] = useState<{ id: string; version: number; generated_at: string; expires_at: string; signature: string }[]>([]);
+  const [auditLogs, setAuditLogs] = useState<{ id: string; sequence_number: number; action: string; credential_type: string | null; result: string; record_hash: string; created_at: string }[]>([]);
   const [auditStatus, setAuditStatus] = useState<{ valid: boolean; total_records: number } | null>(null);
   const [chainResult, setChainResult] = useState<TrustChainResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -95,7 +97,7 @@ export default function App() {
   async function refreshAll(activeToken: string) {
     const me = await apiRequest<User>("/api/v1/auth/me", {}, activeToken);
     setUser(me);
-    const [orgList, accList, schemaList] = await Promise.all([
+    const [orgList, accList, schemaList, bundleList, logList] = await Promise.all([
       apiRequest<Organisation[]>("/api/v1/organisations", {}, activeToken),
       apiRequest<Accreditation[]>("/api/v1/accreditation", {}, activeToken),
       apiRequest<{ id: string; name: string; version: string; credential_type: string }[]>(
@@ -103,10 +105,22 @@ export default function App() {
         {},
         activeToken
       ),
+      apiRequest<{ id: string; version: number; generated_at: string; expires_at: string; signature: string }[]>(
+        "/api/v1/trust-bundles/history",
+        {},
+        activeToken
+      ),
+      apiRequest<{ id: string; sequence_number: number; action: string; credential_type: string | null; result: string; record_hash: string; created_at: string }[]>(
+        "/api/v1/audit",
+        {},
+        activeToken
+      ),
     ]);
     setOrgs(orgList);
     setAccreditations(accList);
     setSchemas(schemaList);
+    setBundles(bundleList);
+    setAuditLogs(logList);
     try {
       const rootData = await apiRequest<RootAuthority>(
         "/api/v1/accreditation/root",
@@ -282,6 +296,17 @@ export default function App() {
     setError(null);
     try {
       await apiRequest("/api/v1/schemas/bootstrap-defaults", { method: "POST" }, token);
+      await refreshAll(token);
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  }
+
+  async function handlePublishBundle() {
+    if (!token) return;
+    setError(null);
+    try {
+      await apiRequest("/api/v1/trust-bundles/publish", { method: "POST" }, token);
       await refreshAll(token);
     } catch (err) {
       setError((err as Error).message);
@@ -665,8 +690,40 @@ export default function App() {
             </table>
           </div>
           <div className="card">
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
+              <h3 style={{ margin: 0 }}>Signed Trust Bundles ({bundles.length})</h3>
+              <button onClick={handlePublishBundle}>Publish New Trust Bundle</button>
+            </div>
+            <table>
+              <thead>
+                <tr>
+                  <th>Version</th>
+                  <th>Generated At</th>
+                  <th>Expires At</th>
+                  <th>Root Signature</th>
+                </tr>
+              </thead>
+              <tbody>
+                {bundles.map((b) => (
+                  <tr key={b.id}>
+                    <td><strong>v{b.version}</strong></td>
+                    <td>{new Date(b.generated_at).toLocaleString()}</td>
+                    <td>{new Date(b.expires_at).toLocaleString()}</td>
+                    <td style={{ fontFamily: "monospace", fontSize: 12 }}>{b.signature.slice(0, 24)}...</td>
+                  </tr>
+                ))}
+                {bundles.length === 0 && (
+                  <tr>
+                    <td colSpan={4} style={{ color: "#64748b" }}>No trust bundles published yet.</td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+
+          <div className="card">
             <h3 style={{ marginTop: 0 }}>Credential Schemas ({schemas.length}) & Audit Integrity</h3>
-            <div style={{ display: "flex", gap: 10, marginBottom: 12 }}>
+            <div style={{ display: "flex", gap: 10, marginBottom: 12, flexWrap: "wrap", alignItems: "center" }}>
               <button onClick={handleBootstrapSchemas}>Bootstrap 4 Default Schemas</button>
               <button className="secondary" onClick={handleVerifyAudit}>
                 Verify Hash-Chained Audit Log
@@ -678,7 +735,7 @@ export default function App() {
               )}
             </div>
             {schemas.length > 0 && (
-              <ul style={{ margin: 0, paddingLeft: 18, fontSize: 13 }}>
+              <ul style={{ margin: "0 0 14px", paddingLeft: 18, fontSize: 13 }}>
                 {schemas.map((s) => (
                   <li key={s.id}>
                     <strong>{s.name}</strong> v{s.version} ({s.credential_type})
@@ -686,6 +743,29 @@ export default function App() {
                 ))}
               </ul>
             )}
+            <h4 style={{ margin: "12px 0 8px" }}>Recent Audit Events ({auditLogs.length})</h4>
+            <table>
+              <thead>
+                <tr>
+                  <th>#</th>
+                  <th>Action</th>
+                  <th>Type</th>
+                  <th>Result</th>
+                  <th>Hash</th>
+                </tr>
+              </thead>
+              <tbody>
+                {auditLogs.slice(0, 15).map((log) => (
+                  <tr key={log.id}>
+                    <td>{log.sequence_number}</td>
+                    <td>{log.action}</td>
+                    <td>{log.credential_type ?? "—"}</td>
+                    <td>{log.result}</td>
+                    <td style={{ fontFamily: "monospace", fontSize: 11 }}>{log.record_hash.slice(0, 16)}...</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
         </>
       )}

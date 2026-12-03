@@ -44,6 +44,16 @@ app.add_middleware(
 )
 
 
+@app.get("/", tags=["Health"])
+def root() -> dict[str, str]:
+    return {
+        "service": settings.app_name,
+        "status": "running",
+        "health": "/health",
+        "docs": "/docs",
+    }
+
+
 @app.get("/health", tags=["Health"])
 def health_check() -> dict[str, str]:
     with SessionLocal() as db:

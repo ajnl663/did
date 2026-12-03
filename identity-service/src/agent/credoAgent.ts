@@ -13,13 +13,20 @@ import { NativeAskar } from "@openwallet-foundation/askar-nodejs";
 import { AnonCredsModule } from "@credo-ts/anoncreds";
 import { NativeAnoncreds } from "@hyperledger/anoncreds-nodejs";
 import {
+  DidCommHttpOutboundTransport,
+  DidCommModule,
+} from "@credo-ts/didcomm";
+import {
   IndyVdrAnonCredsRegistry,
   IndyVdrIndyDidRegistrar,
   IndyVdrIndyDidResolver,
   IndyVdrModule,
 } from "@credo-ts/indy-vdr";
 import { indyVdr } from "@hyperledger/indy-vdr-nodejs";
-import { agentDependencies } from "@credo-ts/node";
+import {
+  agentDependencies,
+  DidCommHttpInboundTransport,
+} from "@credo-ts/node";
 
 export interface IdentityAgentContext {
   agent: Agent;
@@ -48,6 +55,7 @@ export async function createIdentityAgent(options?: {
   walletId?: string;
   walletKey?: string;
   inMemory?: boolean;
+  disableIndy?: boolean;
 }): Promise<IdentityAgentContext> {
   const walletId =
     options?.walletId || process.env.WALLET_ID || "didwork-agent-wallet";
@@ -56,7 +64,10 @@ export async function createIdentityAgent(options?: {
     process.env.WALLET_KEY ||
     "dev-only-wallet-key-change-in-production";
   const indyNamespace = process.env.INDY_NAMESPACE || "bcovrin:test";
-  const genesisTransactions = loadGenesisTransactions();
+  const didcommPort = Number(process.env.DIDCOMM_PORT || 3101);
+  const didcommEndpoint =
+    process.env.DIDCOMM_ENDPOINT || `http://localhost:${didcommPort}`;
+  const genesisTransactions = options?.disableIndy ? null : loadGenesisTransactions();
   const indyConnected = genesisTransactions !== null;
 
   const baseModules = {
@@ -65,7 +76,9 @@ export async function createIdentityAgent(options?: {
       store: {
         id: walletId,
         key: walletKey,
-        ...(options?.inMemory ? { database: { type: "sqlite", config: { inMemory: true } } } : {}),
+        ...(options?.inMemory
+          ? { database: { type: "sqlite", config: { inMemory: true } } }
+          : {}),
       },
     }),
     dids: new DidsModule({
@@ -75,6 +88,15 @@ export async function createIdentityAgent(options?: {
       resolvers: indyConnected
         ? [new KeyDidResolver(), new IndyVdrIndyDidResolver()]
         : [new KeyDidResolver()],
+    }),
+    didcomm: new DidCommModule({
+      endpoints: [didcommEndpoint],
+      transports: {
+        inbound: options?.inMemory
+          ? []
+          : [new DidCommHttpInboundTransport({ port: didcommPort })],
+        outbound: [new DidCommHttpOutboundTransport()],
+      },
     }),
     ...(indyConnected
       ? {

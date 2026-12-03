@@ -3,15 +3,25 @@ import express from "express";
 import { createIdentityAgent } from "./agent/credoAgent.js";
 import { createDidRouter } from "./did/didRoutes.js";
 import { createAnonCredsRouter } from "./anoncreds/anoncredsRoutes.js";
+import { createDidCommRouter } from "./didcomm/didcommRoutes.js";
 
 export async function createApp(options?: {
   walletId?: string;
   walletKey?: string;
   inMemory?: boolean;
+  disableIndy?: boolean;
 }) {
   const ctx = await createIdentityAgent(options);
   const app = express();
   app.use(express.json());
+
+  app.get("/", (_req, res) => {
+    res.json({
+      service: "didwork-identity-service",
+      status: "running",
+      health: "/health",
+    });
+  });
 
   app.get("/health", (_req, res) => {
     res.json({
@@ -24,6 +34,7 @@ export async function createApp(options?: {
 
   app.use("/dids", createDidRouter(ctx));
   app.use("/anoncreds", createAnonCredsRouter(ctx));
+  app.use("/didcomm", createDidCommRouter(ctx));
 
   return { app, ctx };
 }

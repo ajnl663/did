@@ -1,4 +1,5 @@
 import { FormEvent, useEffect, useState } from "react";
+import { QRCodeSVG } from "qrcode.react";
 import { apiRequest, HealthResponse, Organisation, User } from "./api";
 
 const TOKEN_KEY = "didwork_issuer_token";
@@ -51,6 +52,8 @@ export default function App() {
     { id: string; credential_type: string; worker_reference: string; status: string; created_at: string }[]
   >([]);
   const [lastOfferJson, setLastOfferJson] = useState<string | null>(null);
+  const [lastSignedCredJson, setLastSignedCredJson] = useState<string | null>(null);
+  const [coAttestOfferId, setCoAttestOfferId] = useState("");
   const [selectedSchemaId, setSelectedSchemaId] = useState("");
   const [cdTag, setCdTag] = useState("default");
   const [selectedCredDefId, setSelectedCredDefId] = useState("");
@@ -310,7 +313,10 @@ export default function App() {
     setError(null);
     try {
       const parsedClaims = JSON.parse(claimsJson);
-      const res = await apiRequest<{ qr_invitation: unknown }>(
+      const res = await apiRequest<{
+        qr_invitation: unknown;
+        signed_credential_preview: unknown;
+      }>(
         "/api/v1/credentials/offers",
         {
           method: "POST",
@@ -322,8 +328,59 @@ export default function App() {
         },
         token
       );
-      setLastOfferJson(JSON.stringify(res.qr_invitation, null, 2));
+      setLastOfferJson(JSON.stringify(res.qr_invitation));
+      setLastSignedCredJson(JSON.stringify(res.signed_credential_preview, null, 2));
       setWorkerRef("");
+      await refreshDashboard(token);
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  }
+
+  async function handleCreateDid() {
+    if (!token || !myOrg) return;
+    setError(null);
+    try {
+      await apiRequest(
+        `/api/v1/did/organisations/${myOrg.id}/create`,
+        { method: "POST", body: JSON.stringify({ method: "key" }) },
+        token
+      );
+      await refreshDashboard(token);
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  }
+
+  async function handleCoAttest(e: FormEvent) {
+    e.preventDefault();
+    if (!token || !coAttestOfferId.trim()) return;
+    setError(null);
+    try {
+      await apiRequest(
+        `/api/v1/credentials/offers/${coAttestOfferId.trim()}/co-attest`,
+        { method: "POST" },
+        token
+      );
+      setCoAttestOfferId("");
+      await refreshDashboard(token);
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  }
+
+  async function handleRevokeCredential(issuanceId: string) {
+    if (!token) return;
+    setError(null);
+    try {
+      await apiRequest(
+        `/api/v1/revocation/credentials/${issuanceId}/revoke`,
+        {
+          method: "POST",
+          body: JSON.stringify({ reason: "Revoked via Issuer Portal" }),
+        },
+        token
+      );
       await refreshDashboard(token);
     } catch (err) {
       setError((err as Error).message);
@@ -486,6 +543,18 @@ export default function App() {
               >
                 {myOrg.status}
               </span>
+            </p>
+            <p style={{ margin: "6px 0 0", fontSize: 12, fontFamily: "monospace" }}>
+              DID: {myOrg.did ?? "Not registered yet"}{" "}
+              {!myOrg.did && (
+                <button
+                  className="secondary"
+                  style={{ marginLeft: 8, padding: "4px 10px", fontSize: 12 }}
+                  onClick={handleCreateDid}
+                >
+                  Create DID
+                </button>
+              )}
             </p>
             {chain && (
               <p style={{ margin: "8px 0 0", fontSize: 13, color: "#475569" }}>
@@ -711,39 +780,109 @@ export default function App() {
                   </div>
                 </form>
                 {lastOfferJson && (
-                  <pre
-                    style={{
-                      background: "#0f172a",
-                      color: "#e2e8f0",
-                      padding: 12,
-                      borderRadius: 8,
-                      fontSize: 12,
-                      overflowX: "auto",
-                    }}
-                  >
-                    {lastOfferJson}
-                  </pre>
+                  <div style={{ display: "flex", gap: 20, marginTop: 16, flexWrap: "wrap", alignItems: "flex-start" }}>
+                    <div style={{ background: "#ffffff", padding: 14, borderRadius: 12, border: "1px solid #cbd5e1", textAlign: "center" }}>
+                      <QRCodeSVG value={lastOfferJson} size={200} />
+                      <div style={{ fontSize: 12, color: "#475569", marginTop: 8 }}>
+                        Scan with Worker Wallet
+                      </div>
+                    </div>
+                    {lastSignedCredJson && (
+                      <div style={{ flex: 1, minWidth: 280 }}>
+                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
+                          <strong style={{ fontSize: 13 }}>Signed Credential Envelope</strong>
+                          <button
+                            type="button"
+                            className="secondary"
+                            style={{ padding: "4px 10px", fontSize: 12 }}
+                            onClick={() => navigator.clipboard?.writeText(lastSignedCredJson)}
+                          >
+                            Copy JSON
+                          </button>
+                        </div>
+                        <pre
+                          style={{
+                            background: "#0f172a",
+                            color: "#e2e8f0",
+                            padding: 12,
+                            borderRadius: 8,
+                            fontSize: 11,
+                            overflowX: "auto",
+                            maxHeight: 220,
+                            margin: 0,
+                          }}
+                        >
+                          {lastSignedCredJson}
+                        </pre>
+                      </div>
+                    )}
+                  </div>
                 )}
               </div>
 
+              {(myOrg.tier === 1 || myOrg.tier === 2) && (
+                <div className="card">
+                  <h3 style={{ marginTop: 0 }}>Co-Attest Child Issuer Offer</h3>
+                  <form onSubmit={handleCoAttest} style={{ display: "flex", gap: 10 }}>
+                    <input
+                      value={coAttestOfferId}
+                      onChange={(e) => setCoAttestOfferId(e.target.value)}
+                      placeholder="Paste Tier 3 Credential Offer ID..."
+                      style={{ flex: 1, padding: "9px 12px", borderRadius: 8, border: "1px solid #cbd5e1" }}
+                      required
+                    />
+                    <button type="submit">Approve Co-Attestation</button>
+                  </form>
+                </div>
+              )}
+
               <div className="card">
-                <h3 style={{ marginTop: 0 }}>Issuance History ({issuances.length})</h3>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
+                  <h3 style={{ margin: 0 }}>Issuance History ({issuances.length})</h3>
+                  <button className="secondary" onClick={() => token && refreshDashboard(token)}>
+                    Refresh Status
+                  </button>
+                </div>
                 <table>
                   <thead>
                     <tr>
+                      <th>Offer ID</th>
                       <th>Worker Ref</th>
                       <th>Type</th>
                       <th>Status</th>
-                      <th>Created</th>
+                      <th>Action</th>
                     </tr>
                   </thead>
                   <tbody>
                     {issuances.map((item) => (
                       <tr key={item.id}>
+                        <td style={{ fontFamily: "monospace", fontSize: 11 }}>{item.id}</td>
                         <td>{item.worker_reference}</td>
                         <td>{item.credential_type}</td>
-                        <td>{item.status}</td>
-                        <td>{new Date(item.created_at).toLocaleString()}</td>
+                        <td>
+                          <span
+                            className={`badge ${
+                              item.status === "issued"
+                                ? "badge-ok"
+                                : item.status === "revoked" || item.status === "rejected"
+                                ? "badge-err"
+                                : "badge-warn"
+                            }`}
+                          >
+                            {item.status}
+                          </span>
+                        </td>
+                        <td>
+                          {item.status === "issued" && (
+                            <button
+                              className="secondary"
+                              style={{ padding: "4px 10px", fontSize: 12 }}
+                              onClick={() => handleRevokeCredential(item.id)}
+                            >
+                              Revoke
+                            </button>
+                          )}
+                        </td>
                       </tr>
                     ))}
                   </tbody>

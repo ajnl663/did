@@ -12,6 +12,7 @@ describe("DIDWORK Credo Identity Service", () => {
       walletId: "test-wallet",
       walletKey: "test-wallet-key",
       inMemory: true,
+      disableIndy: true,
     });
     shutdownAgent = async () => {
       await ctx.agent.shutdown();
@@ -61,6 +62,18 @@ describe("DIDWORK Credo Identity Service", () => {
     expect(resolveRes.status).toBe(200);
     const resolved = (await resolveRes.json()) as { didDocument: { id: string } };
     expect(resolved.didDocument.id).toBe(created.did);
+  });
+
+  it("creates a real Credo DIDComm Out-of-Band invitation URL", async () => {
+    const res = await fetch(`${baseUrl}/didcomm/invitations`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ label: "Seva NGO Issuer" }),
+    });
+    expect(res.status).toBe(201);
+    const body = (await res.json()) as { outOfBandId: string; invitationUrl: string };
+    expect(body.outOfBandId).toBeTruthy();
+    expect(body.invitationUrl).toContain("oob=");
   });
 
   it("returns 503 for Indy schema registration when ledger is not connected", async () => {
