@@ -1,7 +1,24 @@
 import { FormEvent, useEffect, useRef, useState } from "react";
 import { QRCodeSVG } from "qrcode.react";
 import jsQR from "jsqr";
+import {
+  Building2,
+  Camera,
+  CheckCircle2,
+  History,
+  PackageCheck,
+  QrCode,
+  ShieldAlert,
+  Wifi,
+  WifiOff,
+} from "lucide-react";
 import { apiRequest, DirectoryItem, HealthResponse, User } from "./api";
+import { AuthSplitScreen } from "./components/AuthSplitScreen";
+import { SidebarShell } from "./components/SidebarShell";
+import {
+  VerificationResultCard,
+  VerificationResultData,
+} from "./components/VerificationResultCard";
 import {
   authenticateBundleInBrowser,
   BrowserTrustBundle,
@@ -45,10 +62,25 @@ interface HistoryItem {
   verified_at: string;
 }
 
+function OutcomeBadge({ outcome }: { outcome: string }) {
+  const styles =
+    outcome === "VALID"
+      ? "bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800"
+      : outcome === "STALE"
+      ? "bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800"
+      : "bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800";
+  return (
+    <span className={`inline-flex items-center rounded-full border px-3 py-1 text-xs font-bold ${styles}`}>
+      {outcome}
+    </span>
+  );
+}
+
 export default function App() {
   const [token, setToken] = useState<string | null>(() =>
     localStorage.getItem(TOKEN_KEY)
   );
+  const [activeTab, setActiveTab] = useState("verify");
   const [offlineBundle, setOfflineBundle] = useState<BrowserTrustBundle | null>(() => {
     const raw = localStorage.getItem(BUNDLE_KEY);
     return raw ? (JSON.parse(raw) as BrowserTrustBundle) : null;
@@ -64,7 +96,8 @@ export default function App() {
   const [selectedPolicyId, setSelectedPolicyId] = useState("");
   const [activeRequest, setActiveRequest] = useState<ProofRequestRes | null>(null);
   const [presentationJson, setPresentationJson] = useState("[]");
-  const [verifyResult, setVerifyResult] = useState<VerificationResult | null>(null);
+  const [isVerifying, setIsVerifying] = useState(false);
+  const [verifyResult, setVerifyResult] = useState<VerificationResultData | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [authMode, setAuthMode] = useState<"login" | "register">("login");
 
@@ -230,9 +263,14 @@ export default function App() {
     e.preventDefault();
     if (!activeRequest) return;
     setError(null);
+    setVerifyResult(null);
+    setIsVerifying(true);
     try {
       const parsed = JSON.parse(presentationJson);
       const creds = Array.isArray(parsed) ? parsed : [parsed];
+
+      // Allow the step-by-step verification animation to visibly progress
+      await new Promise((r) => setTimeout(r, 1500));
 
       if (offlineMode) {
         if (!offlineBundle) {
@@ -252,7 +290,7 @@ export default function App() {
       }
 
       if (!token) return;
-      const res = await apiRequest<VerificationResult>(
+      const res = await apiRequest<VerificationResultData>(
         "/api/v1/verification/verify",
         {
           method: "POST",
@@ -268,6 +306,8 @@ export default function App() {
       await refreshAll(token);
     } catch (err) {
       setError((err as Error).message);
+    } finally {
+      setIsVerifying(false);
     }
   }
 
@@ -324,135 +364,127 @@ export default function App() {
     setToken(null);
   }
 
+  if (!user && !offlineMode) {
+    return (
+      <AuthSplitScreen
+        portalName="Verifier Portal"
+        portalTagline="Verify worker credentials online or 100% offline using root-authenticated trust bundles, selective disclosure, and predicates."
+        accentGradient="bg-gradient-to-br from-violet-950 via-indigo-900 to-slate-900"
+        accentButton="bg-blue-600 hover:bg-blue-700 dark:bg-blue-500 dark:hover:bg-blue-600"
+        highlights={[
+          "Policy-driven verification (min tier, co-attestation, staleness)",
+          "Single-use 256-bit nonce replay protection",
+          "Browser-native Ed25519 offline verification (zero backend calls)",
+          "Built-in webcam QR scanner & Proof Request QR generator",
+        ]}
+        authMode={authMode}
+        onToggleMode={() =>
+          setAuthMode(authMode === "login" ? "register" : "login")
+        }
+        registerLabel="Register Verifier Account"
+        onSubmit={handleAuth}
+        email={email}
+        setEmail={setEmail}
+        password={password}
+        setPassword={setPassword}
+        fullName={fullName}
+        setFullName={setFullName}
+        error={error}
+        backendOnline={health?.status === "ok"}
+      />
+    );
+  }
+
   const displayedPolicies = offlineMode
     ? offlineBundle?.payload.policies ?? []
     : policies;
 
+  const navItems = [
+    { id: "verify", label: "Verify Credentials", icon: <QrCode className="h-4 w-4" /> },
+    { id: "bundle", label: "Offline Trust Bundle", icon: <PackageCheck className="h-4 w-4" />, badge: offlineBundle ? `v${offlineBundle.version}` : "None" },
+    { id: "history", label: "Verification History", icon: <History className="h-4 w-4" />, badge: history.length },
+    { id: "directory", label: "Trusted Directory", icon: <Building2 className="h-4 w-4" />, badge: directory.length },
+  ];
+
   return (
-    <div className="container">
-      <header className="header">
-        <div>
-          <h2 style={{ margin: 0 }}>DIDWORK — Verifier Portal</h2>
-          <small style={{ color: "#c7d2fe" }}>
-            Configurable Policies, Online & Offline Credential Verification
-          </small>
+    <SidebarShell
+      portalTitle="Verifier Portal"
+      portalSubtitle="Configurable Policies, Online & Offline Credential Verification"
+      brandColorClass="bg-blue-600"
+      navItems={navItems}
+      activeTab={activeTab}
+      onSelectTab={setActiveTab}
+      userEmail={user?.email ?? "Offline Verifier"}
+      userRole={offlineMode ? "OFFLINE MODE" : user?.role ?? "verifier"}
+      onLogout={logout}
+      backendOnline={health?.status === "ok"}
+      headerRight={
+        <button
+          type="button"
+          onClick={() => setOfflineMode((prev) => !prev)}
+          className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold border transition ${
+            offlineMode
+              ? "bg-amber-50 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border-amber-300 dark:border-amber-800"
+              : "bg-slate-100 dark:bg-zinc-800 text-slate-700 dark:text-zinc-200 border-slate-200 dark:border-zinc-700 hover:bg-slate-200 dark:hover:bg-zinc-700"
+          }`}
+        >
+          {offlineMode ? <WifiOff className="h-3.5 w-3.5" /> : <Wifi className="h-3.5 w-3.5" />}
+          {offlineMode ? "Offline Mode" : "Online Mode"}
+        </button>
+      }
+    >
+      {error && (
+        <div className="rounded-xl bg-rose-50 border border-rose-200 px-4 py-3 text-sm text-rose-700 flex items-center gap-2">
+          <ShieldAlert className="h-4 w-4 shrink-0" />
+          <span>{error}</span>
         </div>
-        <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
-          <span
-            className={`badge ${health?.status === "ok" ? "badge-ok" : "badge-err"}`}
-          >
-            Backend: {health?.status === "ok" ? "Connected" : "Offline"}
-          </span>
-          <button
-            className="secondary"
-            onClick={() => setOfflineMode((prev) => !prev)}
-          >
-            Mode: {offlineMode ? "OFFLINE (Local Bundle)" : "ONLINE"}
-          </button>
-          {user && (
-            <button className="secondary" onClick={logout}>
-              Logout
-            </button>
-          )}
-        </div>
-      </header>
+      )}
 
-      {error && <div className="error-box">{error}</div>}
-
-      {!user && !offlineMode ? (
-        <div className="card" style={{ maxWidth: 440, margin: "0 auto" }}>
-          <h3 style={{ marginTop: 0 }}>
-            {authMode === "login" ? "Verifier Sign In" : "Register Verifier Account"}
-          </h3>
-          <form onSubmit={handleAuth}>
-            {authMode === "register" && (
-              <div className="field">
-                <label>Full Name</label>
-                <input
-                  value={fullName}
-                  onChange={(e) => setFullName(e.target.value)}
-                  required
-                />
-              </div>
-            )}
-            <div className="field">
-              <label>Email</label>
-              <input
-                type="email"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                required
-              />
-            </div>
-            <div className="field">
-              <label>Password</label>
-              <input
-                type="password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                required
-                minLength={8}
-              />
-            </div>
-            <div style={{ display: "flex", gap: 10 }}>
-              <button type="submit">
-                {authMode === "login" ? "Sign In" : "Register Verifier"}
-              </button>
-              <button
-                type="button"
-                className="secondary"
-                onClick={() =>
-                  setAuthMode(authMode === "login" ? "register" : "login")
-                }
-              >
-                {authMode === "login" ? "Register" : "Back to Sign In"}
-              </button>
-            </div>
-          </form>
-        </div>
-      ) : (
-        <>
-          <div className="card">
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10 }}>
-              <div>
-                <h3 style={{ margin: 0 }}>Local Signed Trust Bundle (Offline Provisioning)</h3>
-                {offlineBundle ? (
-                  <p style={{ margin: "6px 0 0", fontSize: 13, color: "#475569" }}>
-                    Version <strong>v{offlineBundle.version}</strong> | Synced:{" "}
-                    {new Date(offlineBundle.generated_at).toLocaleString()} | Root Sig:{" "}
-                    <span className={`badge ${bundleAuthenticated ? "badge-ok" : "badge-err"}`}>
-                      {bundleAuthenticated ? "AUTHENTICATED" : "UNTRUSTED"}
-                    </span>
-                  </p>
-                ) : (
-                  <p style={{ margin: "6px 0 0", fontSize: 13, color: "#475569" }}>
-                    No bundle cached locally yet. Download while online to enable offline verification.
-                  </p>
-                )}
-              </div>
-              {token && (
-                <button onClick={handleDownloadBundle}>
-                  Sync Latest Trust Bundle
-                </button>
-              )}
-            </div>
+      {/* KPI Cards */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+        <div className="bg-white dark:bg-zinc-900 rounded-xl border border-slate-200 dark:border-zinc-800 dark:border-zinc-800 p-5 shadow-sm">
+          <div className="text-xs font-medium text-slate-500 dark:text-zinc-400 uppercase tracking-wider">Verification Mode</div>
+          <div className="mt-2 text-xl font-bold text-slate-900 dark:text-zinc-50">
+            {offlineMode ? "Offline (Local Bundle)" : "Online (Live API)"}
           </div>
+        </div>
+        <div className="bg-white dark:bg-zinc-900 rounded-xl border border-slate-200 dark:border-zinc-800 dark:border-zinc-800 p-5 shadow-sm">
+          <div className="text-xs font-medium text-slate-500 dark:text-zinc-400 uppercase tracking-wider">Cached Trust Bundle</div>
+          <div className="mt-2 flex items-center justify-between">
+            <span className="text-xl font-bold text-slate-900 dark:text-zinc-50">
+              {offlineBundle ? `v${offlineBundle.version}` : "Not Synced"}
+            </span>
+            <CheckCircle2 className={`h-5 w-5 ${bundleAuthenticated ? "text-emerald-600" : "text-slate-300"}`} />
+          </div>
+        </div>
+        <div className="bg-white dark:bg-zinc-900 rounded-xl border border-slate-200 dark:border-zinc-800 dark:border-zinc-800 p-5 shadow-sm">
+          <div className="text-xs font-medium text-slate-500 dark:text-zinc-400 uppercase tracking-wider">Active Policies</div>
+          <div className="mt-2 text-2xl font-bold text-slate-900 dark:text-zinc-50">{displayedPolicies.length}</div>
+        </div>
+      </div>
 
-          <div className="card">
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-              <h3 style={{ margin: 0 }}>Verification Policies ({displayedPolicies.length})</h3>
+      {activeTab === "verify" && (
+        <div className="space-y-6">
+          <div className="bg-white dark:bg-zinc-900 rounded-xl border border-slate-200 dark:border-zinc-800 dark:border-zinc-800 p-6 shadow-sm">
+            <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+              <h3 className="text-base font-semibold text-slate-900 dark:text-zinc-50">
+                1. Select Verification Policy ({displayedPolicies.length})
+              </h3>
               {!offlineMode && token && (
-                <button className="secondary" onClick={handleBootstrapPolicies}>
+                <button
+                  onClick={handleBootstrapPolicies}
+                  className="rounded-lg border border-slate-300 bg-white hover:bg-slate-50 dark:bg-zinc-950 dark:hover:bg-zinc-800/60 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-zinc-300"
+                >
                   Load Default Policies
                 </button>
               )}
             </div>
-            <form onSubmit={handleCreateRequest} style={{ marginTop: 14, display: "flex", gap: 10 }}>
+            <form onSubmit={handleCreateRequest} className="flex flex-col sm:flex-row gap-3">
               <select
+                className="flex-1 rounded-lg border border-slate-300 dark:border-zinc-700 px-3 py-2 text-sm bg-white dark:bg-zinc-950 text-slate-900 dark:text-zinc-50 dark:text-zinc-100"
                 value={selectedPolicyId}
                 onChange={(e) => setSelectedPolicyId(e.target.value)}
                 required
-                style={{ flex: 1, padding: "9px 12px", borderRadius: 8, border: "1px solid #cbd5e1" }}
               >
                 <option value="">Select a verification policy...</option>
                 {displayedPolicies.map((p) => (
@@ -461,149 +493,201 @@ export default function App() {
                   </option>
                 ))}
               </select>
-              <button type="submit">Generate Proof Request QR</button>
+              <button
+                type="submit"
+                className="rounded-lg bg-blue-600 hover:bg-blue-700 dark:bg-blue-500 dark:hover:bg-blue-600 px-5 py-2 text-sm font-semibold text-white"
+              >
+                Generate Proof Request QR
+              </button>
             </form>
           </div>
 
           {activeRequest && (
-            <div className="card">
-              <h3 style={{ marginTop: 0 }}>
-                Active Proof Request ({offlineMode ? "OFFLINE" : "ONLINE"} — Nonce: {activeRequest.nonce.slice(0, 10)}...)
-              </h3>
-              <div style={{ display: "flex", gap: 20, flexWrap: "wrap", alignItems: "flex-start", marginBottom: 14 }}>
-                <div style={{ background: "#ffffff", padding: 12, borderRadius: 12, border: "1px solid #cbd5e1", textAlign: "center" }}>
+            <div className="bg-white dark:bg-zinc-900 rounded-xl border border-slate-200 dark:border-zinc-800 dark:border-zinc-800 p-6 shadow-sm space-y-5">
+              <div className="flex items-center justify-between flex-wrap gap-2">
+                <h3 className="text-base font-semibold text-slate-900 dark:text-zinc-50">
+                  2. Active Proof Request ({offlineMode ? "OFFLINE" : "ONLINE"})
+                </h3>
+                <span className="font-mono text-xs text-slate-500 dark:text-zinc-400">
+                  Nonce: {activeRequest.nonce.slice(0, 14)}...
+                </span>
+              </div>
+
+              <div className="flex flex-wrap gap-6 items-start">
+                <div className="bg-white p-4 rounded-xl border border-slate-200 dark:border-zinc-800 shadow-sm text-center">
                   <QRCodeSVG value={JSON.stringify(activeRequest.qr_payload)} size={180} />
-                  <div style={{ fontSize: 12, color: "#475569", marginTop: 6 }}>
+                  <div className="text-xs text-slate-500 dark:text-zinc-400 mt-2 font-medium">
                     Request QR Code
                   </div>
                 </div>
-                <pre
-                  style={{
-                    flex: 1,
-                    minWidth: 260,
-                    background: "#0f172a",
-                    color: "#e2e8f0",
-                    padding: 12,
-                    borderRadius: 8,
-                    fontSize: 11,
-                    overflowX: "auto",
-                    margin: 0,
-                  }}
-                >
+                <pre className="flex-1 min-w-[260px] rounded-xl bg-slate-950 text-slate-100 p-4 text-xs overflow-x-auto max-h-52">
                   {JSON.stringify(activeRequest.qr_payload, null, 2)}
                 </pre>
               </div>
 
-              <div style={{ marginBottom: 12, display: "flex", gap: 10 }}>
-                {!scanningCam ? (
-                  <button type="button" className="secondary" onClick={startWebcamScan}>
-                    Scan Worker QR via Webcam
-                  </button>
-                ) : (
-                  <button type="button" className="secondary" onClick={stopWebcamScan}>
-                    Stop Camera
-                  </button>
-                )}
-              </div>
-
-              {scanningCam && (
-                <div style={{ marginBottom: 12 }}>
-                  <video ref={videoRef} style={{ width: 280, borderRadius: 8 }} muted />
-                  <canvas ref={canvasRef} style={{ display: "none" }} />
+              <div className="pt-2 border-t border-slate-200 dark:border-zinc-800 dark:border-zinc-800">
+                <div className="flex items-center justify-between mb-3">
+                  <span className="text-sm font-semibold text-slate-800">
+                    3. Verify Worker Presentation
+                  </span>
+                  {!scanningCam ? (
+                    <button
+                      type="button"
+                      onClick={startWebcamScan}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 dark:bg-zinc-950 dark:hover:bg-zinc-800/60 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-zinc-300"
+                    >
+                      <Camera className="h-3.5 w-3.5" />
+                      Scan Worker QR via Webcam
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={stopWebcamScan}
+                      className="rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white"
+                    >
+                      Stop Camera
+                    </button>
+                  )}
                 </div>
-              )}
 
-              <form onSubmit={handleVerify}>
-                <div className="field">
-                  <label>Presented Credentials JSON (paste signed credential preview or scan QR)</label>
+                {scanningCam && (
+                  <div className="mb-4">
+                    <video ref={videoRef} className="w-72 rounded-xl border border-slate-300" muted />
+                    <canvas ref={canvasRef} className="hidden" />
+                  </div>
+                )}
+
+                <form onSubmit={handleVerify} className="space-y-3">
                   <textarea
                     rows={5}
+                    className="w-full rounded-lg border border-slate-300 dark:border-zinc-700 bg-white dark:bg-zinc-950 text-slate-900 dark:text-zinc-50 dark:text-zinc-100 p-3 font-mono text-xs"
                     value={presentationJson}
                     onChange={(e) => setPresentationJson(e.target.value)}
-                    style={{ fontFamily: "monospace", fontSize: 12, padding: 10, borderRadius: 8, border: "1px solid #cbd5e1" }}
+                    placeholder="Paste signed credential JSON or scan via webcam..."
                   />
-                </div>
-                <button type="submit">
-                  {offlineMode ? "Verify Offline (Local Bundle)" : "Verify Presentation Online"}
-                </button>
-              </form>
-
-              {verifyResult && (
-                <div style={{ marginTop: 14, padding: 12, borderRadius: 8, background: "#f1f5f9" }}>
-                  <span
-                    className={`badge ${
-                      verifyResult.outcome === "VALID" ? "badge-ok" : "badge-err"
-                    }`}
+                  <button
+                    type="submit"
+                    disabled={isVerifying}
+                    className="rounded-lg bg-blue-600 hover:bg-blue-700 dark:bg-blue-500 dark:hover:bg-blue-600 disabled:opacity-60 px-5 py-2.5 text-sm font-semibold text-white"
                   >
-                    {verifyResult.outcome}
-                  </span>{" "}
-                  {verifyResult.reason && <span>— {verifyResult.reason}</span>}
-                </div>
-              )}
+                    {isVerifying
+                      ? "Verifying..."
+                      : offlineMode
+                      ? "Verify Offline (Local Bundle)"
+                      : "Verify Presentation Online"}
+                  </button>
+                </form>
+
+                <VerificationResultCard
+                  isVerifying={isVerifying}
+                  result={verifyResult}
+                  mode={offlineMode ? "offline" : "online"}
+                />
+              </div>
             </div>
           )}
-
-          {!offlineMode && (
-            <>
-              <div className="card">
-                <h3 style={{ marginTop: 0 }}>Verification History ({history.length})</h3>
-                <table>
-                  <thead>
-                    <tr>
-                      <th>Credential Type</th>
-                      <th>Mode</th>
-                      <th>Outcome</th>
-                      <th>Reason</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {history.map((h) => (
-                      <tr key={h.id}>
-                        <td>{h.credential_type}</td>
-                        <td>{h.mode}</td>
-                        <td>
-                          <span className={`badge ${h.outcome === "VALID" ? "badge-ok" : "badge-err"}`}>
-                            {h.outcome}
-                          </span>
-                        </td>
-                        <td>{h.reason ?? "—"}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-
-              <div className="card">
-                <h3 style={{ marginTop: 0 }}>
-                  Approved Trusted Organisations ({directory.length})
-                </h3>
-                <table>
-                  <thead>
-                    <tr>
-                      <th>Name</th>
-                      <th>Type</th>
-                      <th>Tier</th>
-                      <th>Status</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {directory.map((org) => (
-                      <tr key={org.id}>
-                        <td>{org.name}</td>
-                        <td>{org.org_type}</td>
-                        <td>{org.tier !== null ? `Tier ${org.tier}` : "-"}</td>
-                        <td>
-                          <span className="badge badge-ok">{org.status}</span>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </>
-          )}
-        </>
+        </div>
       )}
-    </div>
+
+      {activeTab === "bundle" && (
+        <div className="bg-white dark:bg-zinc-900 rounded-xl border border-slate-200 dark:border-zinc-800 dark:border-zinc-800 p-6 shadow-sm flex flex-wrap items-center justify-between gap-4">
+          <div>
+            <h3 className="text-base font-semibold text-slate-900 dark:text-zinc-50">
+              Local Signed Trust Bundle (Offline Provisioning)
+            </h3>
+            {offlineBundle ? (
+              <div className="mt-2 space-y-1 text-sm text-slate-600 dark:text-zinc-400">
+                <div>
+                  Version: <strong>v{offlineBundle.version}</strong> • Synced:{" "}
+                  {new Date(offlineBundle.generated_at).toLocaleString()}
+                </div>
+                <div className="flex items-center gap-2">
+                  Root Ed25519 Signature:{" "}
+                  <OutcomeBadge outcome={bundleAuthenticated ? "VALID" : "INVALID"} />
+                </div>
+              </div>
+            ) : (
+              <p className="mt-1 text-sm text-slate-500 dark:text-zinc-400">
+                No trust bundle cached locally yet. Sync while online to verify credentials offline.
+              </p>
+            )}
+          </div>
+          {token && (
+            <button
+              onClick={handleDownloadBundle}
+              className="rounded-lg bg-blue-600 hover:bg-blue-700 dark:bg-blue-500 dark:hover:bg-blue-600 px-4 py-2 text-sm font-semibold text-white"
+            >
+              Sync Latest Trust Bundle
+            </button>
+          )}
+        </div>
+      )}
+
+      {activeTab === "history" && (
+        <div className="bg-white dark:bg-zinc-900 rounded-xl border border-slate-200 dark:border-zinc-800 dark:border-zinc-800 shadow-sm overflow-hidden">
+          <div className="px-6 py-4 border-b border-slate-200 dark:border-zinc-800 dark:border-zinc-800">
+            <h3 className="text-base font-semibold text-slate-900 dark:text-zinc-50">
+              Verification History ({history.length})
+            </h3>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-sm">
+              <thead className="bg-slate-50 dark:bg-zinc-950 dark:bg-zinc-950 text-xs uppercase text-slate-500 dark:text-zinc-400 dark:text-zinc-400">
+                <tr>
+                  <th className="px-6 py-3">Credential Type</th>
+                  <th className="px-6 py-3">Mode</th>
+                  <th className="px-6 py-3">Outcome</th>
+                  <th className="px-6 py-3">Reason</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200 dark:divide-zinc-800">
+                {history.map((h) => (
+                  <tr key={h.id}>
+                    <td className="px-6 py-3 font-medium">{h.credential_type}</td>
+                    <td className="px-6 py-3 text-slate-600 dark:text-zinc-400">{h.mode}</td>
+                    <td className="px-6 py-3"><OutcomeBadge outcome={h.outcome} /></td>
+                    <td className="px-6 py-3 text-slate-600 dark:text-zinc-400">{h.reason ?? "—"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {activeTab === "directory" && (
+        <div className="bg-white dark:bg-zinc-900 rounded-xl border border-slate-200 dark:border-zinc-800 dark:border-zinc-800 shadow-sm overflow-hidden">
+          <div className="px-6 py-4 border-b border-slate-200 dark:border-zinc-800 dark:border-zinc-800">
+            <h3 className="text-base font-semibold text-slate-900 dark:text-zinc-50">
+              Approved Trusted Organisations ({directory.length})
+            </h3>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-sm">
+              <thead className="bg-slate-50 dark:bg-zinc-950 dark:bg-zinc-950 text-xs uppercase text-slate-500 dark:text-zinc-400 dark:text-zinc-400">
+                <tr>
+                  <th className="px-6 py-3">Name</th>
+                  <th className="px-6 py-3">Type</th>
+                  <th className="px-6 py-3">Tier</th>
+                  <th className="px-6 py-3">Status</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200 dark:divide-zinc-800">
+                {directory.map((org) => (
+                  <tr key={org.id}>
+                    <td className="px-6 py-3 font-medium">{org.name}</td>
+                    <td className="px-6 py-3 text-slate-600 dark:text-zinc-400">{org.org_type}</td>
+                    <td className="px-6 py-3">{org.tier !== null ? `Tier ${org.tier}` : "-"}</td>
+                    <td className="px-6 py-3">
+                      <OutcomeBadge outcome={org.status === "approved" ? "VALID" : "INVALID"} />
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+    </SidebarShell>
   );
 }
