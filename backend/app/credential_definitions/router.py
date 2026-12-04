@@ -6,12 +6,14 @@ from sqlalchemy import select
 from app.accreditation.service import resolve_trust_chain
 from app.auth.dependencies import CurrentUserDep, DbDep, require_roles
 from app.core.enums import UserRole
+from app.core.identity_client import IdentityServiceClient, IdentityServiceError
 from app.credential_definitions.models import CredentialDefinition
 from app.credential_definitions.schemas import (
     CredentialDefinitionCreateRequest,
     CredentialDefinitionResponse,
     CredentialDefinitionStatusUpdateRequest,
 )
+from app.organisations.models import Organisation
 from app.schemas.models import CredentialSchema
 from app.users.models import User
 
@@ -61,14 +63,78 @@ def create_credential_definition(
             detail=f"Organisation is not accredited for credential type '{schema.credential_type}'",
         )
 
+    ledger_cred_def_id = payload.ledger_cred_def_id
+    rev_reg_id: str | None = None
+    if payload.publish_to_ledger and not ledger_cred_def_id:
+        if not schema.ledger_schema_id:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Schema must be published to the Indy ledger before publishing a credential definition",
+            )
+        org = db.get(Organisation, issuer.organisation_id)
+        issuer_did = org.did if (org and org.did and org.did.startswith("did:indy:")) else None
+        try:
+            res = IdentityServiceClient().register_credential_definition(
+                issuer_id=issuer_did,
+                schema_id=schema.ledger_schema_id,
+                tag=payload.tag.strip(),
+                support_revocation=payload.support_revocation,
+                max_cred_num=payload.max_cred_num,
+            )
+            ledger_cred_def_id = res["credentialDefinitionId"]
+            rev_reg_id = res.get("revocationRegistryDefinitionId")
+        except IdentityServiceError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
     cred_def = CredentialDefinition(
         organisation_id=issuer.organisation_id,
         schema_id=schema.id,
         tag=payload.tag.strip(),
         support_revocation=payload.support_revocation,
-        ledger_cred_def_id=payload.ledger_cred_def_id,
+        ledger_cred_def_id=ledger_cred_def_id,
+        rev_reg_id=rev_reg_id,
     )
     db.add(cred_def)
+    db.commit()
+    db.refresh(cred_def)
+    return cred_def
+
+
+@router.post("/{cred_def_id}/publish", response_model=CredentialDefinitionResponse)
+def publish_credential_definition(
+    cred_def_id: str,
+    issuer: IssuerDep,
+    db: DbDep,
+    max_cred_num: int = 100,
+) -> CredentialDefinition:
+    cred_def = db.get(CredentialDefinition, cred_def_id)
+    if not cred_def or cred_def.organisation_id != issuer.organisation_id:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Credential definition not found for this organisation",
+        )
+    if cred_def.ledger_cred_def_id:
+        return cred_def
+    schema = db.get(CredentialSchema, cred_def.schema_id)
+    if not schema or not schema.ledger_schema_id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Parent schema must be published to Indy ledger first",
+        )
+    org = db.get(Organisation, issuer.organisation_id)
+    issuer_did = org.did if (org and org.did and org.did.startswith("did:indy:")) else None
+    try:
+        res = IdentityServiceClient().register_credential_definition(
+            issuer_id=issuer_did,
+            schema_id=schema.ledger_schema_id,
+            tag=cred_def.tag,
+            support_revocation=cred_def.support_revocation,
+            max_cred_num=max_cred_num,
+        )
+    except IdentityServiceError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    cred_def.ledger_cred_def_id = res["credentialDefinitionId"]
+    cred_def.rev_reg_id = res.get("revocationRegistryDefinitionId")
     db.commit()
     db.refresh(cred_def)
     return cred_def

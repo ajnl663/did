@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -8,6 +8,7 @@ from sqlalchemy import select
 from app.audit.service import record_audit_event
 from app.auth.dependencies import CurrentUserDep, DbDep, require_roles
 from app.core.enums import UserRole
+from app.core.identity_client import IdentityServiceClient, IdentityServiceError
 from app.credentials.models import CredentialIssuance
 from app.revocation.models import SignedStatusList
 from app.revocation.service import rebuild_issuer_status_list
@@ -65,7 +66,27 @@ def revoke_credential(
             detail="Only the issuing organisation or governance admin may revoke this credential",
         )
 
+    if issuance.status == "revoked":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Credential is already revoked",
+        )
+
+    ledger_revoked = False
+    if issuance.rev_reg_id and issuance.revocation_index is not None:
+        try:
+            IdentityServiceClient().revoke_anoncreds(
+                rev_reg_id=issuance.rev_reg_id,
+                revocation_indexes=[issuance.revocation_index],
+            )
+            ledger_revoked = True
+        except IdentityServiceError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
     issuance.status = "revoked"
+    issuance.revocation_state = "revoked"
+    issuance.revoked_at = datetime.now(timezone.utc)
+    issuance.revocation_reason = payload.reason
     status_list = rebuild_issuer_status_list(db, issuance.organisation_id)
     record_audit_event(
         db,
@@ -74,12 +95,15 @@ def revoke_credential(
         action="credential_revoked",
         credential_type=issuance.credential_type,
         reference_id=issuance.id,
-        result="revoked",
+        result="revoked_ledger" if ledger_revoked else "revoked_status_list",
     )
     db.commit()
     return {
         "credential_id": issuance.id,
         "status": issuance.status,
+        "revocation_state": issuance.revocation_state,
+        "ledger_revoked": ledger_revoked,
+        "rev_reg_id": issuance.rev_reg_id,
         "reason": payload.reason,
         "status_list_version": status_list.version if status_list else None,
     }

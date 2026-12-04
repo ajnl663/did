@@ -8,6 +8,8 @@ class ProofRequestCreate(BaseModel):
     policy_id: str
     purpose: str | None = Field(default=None, max_length=300)
     expires_in_minutes: int = Field(default=15, ge=1, le=1440)
+    connection_id: str | None = None
+    create_credo_request: bool = False
 
 
 class ProofRequestResponse(BaseModel):
@@ -21,6 +23,8 @@ class ProofRequestResponse(BaseModel):
     required_attributes: list[str]
     required_predicates: list[dict[str, Any]]
     expires_at: datetime
+    credo_exchange_id: str | None = None
+    credo_state: str | None = None
     qr_payload: dict[str, Any]
 
 

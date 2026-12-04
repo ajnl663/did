@@ -25,6 +25,8 @@ class ProofRequest(Base):
     nonce: Mapped[str] = mapped_column(String(128), unique=True, nullable=False, index=True)
     purpose: Mapped[str | None] = mapped_column(String(300), nullable=True)
     used: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    credo_exchange_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    credo_state: Mapped[str | None] = mapped_column(String(40), nullable=True)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
 

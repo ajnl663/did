@@ -7,6 +7,8 @@ class CredentialDefinitionCreateRequest(BaseModel):
     tag: str = Field(default="default", min_length=1, max_length=80)
     support_revocation: bool = True
     ledger_cred_def_id: str | None = None
+    publish_to_ledger: bool = False
+    max_cred_num: int = Field(default=100, ge=5, le=10000)
 
 
 class CredentialDefinitionStatusUpdateRequest(BaseModel):
@@ -22,5 +24,6 @@ class CredentialDefinitionResponse(BaseModel):
     tag: str
     support_revocation: bool
     ledger_cred_def_id: str | None
+    rev_reg_id: str | None = None
     status: str
     created_at: datetime

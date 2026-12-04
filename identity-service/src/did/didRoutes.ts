@@ -1,8 +1,17 @@
+import crypto from "node:crypto";
 import { Router } from "express";
 import type { IdentityAgentContext } from "../agent/credoAgent.js";
 
 export function createDidRouter(ctx: IdentityAgentContext): Router {
   const router = Router();
+
+  router.get("/endorser", (_req, res) => {
+    res.json({
+      endorserDid: ctx.endorserDid,
+      indyNamespace: ctx.indyNamespace,
+      indyConnected: ctx.indyConnected,
+    });
+  });
 
   router.get("/", async (_req, res) => {
     try {
@@ -25,18 +34,54 @@ export function createDidRouter(ctx: IdentityAgentContext): Router {
         if (!ctx.indyConnected) {
           res.status(503).json({
             detail:
-              "Indy network is not configured (missing genesis.txn). Use method='key' or start VON Network.",
+              "Indy network is not connected. Verify VON Network is running and /health reports ledgerReadSuccessful=true.",
           });
           return;
         }
+        const endorserDid = (req.body?.endorserDid as string | undefined) || ctx.endorserDid;
+        if (!endorserDid) {
+          res.status(400).json({
+            detail:
+              "No endorserDid provided and no default INDY_ENDORSER_SEED configured on identity-service",
+          });
+          return;
+        }
+
+        let keyId: string | undefined;
         const seed = req.body?.seed as string | undefined;
+        if (seed) {
+          const seedBytes = Buffer.from(seed, "utf-8");
+          if (seedBytes.length !== 32) {
+            res.status(400).json({ detail: "Indy seed must be exactly 32 bytes" });
+            return;
+          }
+          const pkcs8Prefix = Buffer.from("302e020100300506032b657004220420", "hex");
+          const privKeyObj = crypto.createPrivateKey({
+            key: Buffer.concat([pkcs8Prefix, seedBytes]),
+            format: "der",
+            type: "pkcs8",
+          });
+          const jwk = privKeyObj.export({ format: "jwk" }) as {
+            kty: "OKP";
+            crv: "Ed25519";
+            x: string;
+            d: string;
+          };
+          const imported = await ctx.agent.kms.importKey({
+            privateJwk: { kty: "OKP", crv: "Ed25519", x: jwk.x, d: jwk.d },
+          });
+          keyId = imported.keyId;
+        }
+
         const result = await ctx.agent.dids.create({
           method: "indy",
           options: {
-            endorserDid: req.body?.endorserDid,
-            endorserMode: req.body?.endorserMode || "internal",
+            endorserDid,
+            endorserMode: "internal",
+            ...(keyId ? { keyId } : {}),
+            ...(req.body?.alias ? { alias: String(req.body.alias) } : {}),
+            ...(req.body?.role ? { role: req.body.role } : {}),
           },
-          secret: seed ? { seed } : undefined,
         });
         if (result.didState.state !== "finished") {
           res.status(400).json({
@@ -84,7 +129,7 @@ export function createDidRouter(ctx: IdentityAgentContext): Router {
 
   router.get("/resolve/:did", async (req, res) => {
     try {
-      const result = await ctx.agent.dids.resolve(req.params.did);
+      const result = await ctx.agent.dids.resolve(decodeURIComponent(req.params.did));
       if (result.didResolutionMetadata.error) {
         res.status(404).json({
           detail: result.didResolutionMetadata.message || result.didResolutionMetadata.error,

@@ -10,6 +10,7 @@ from app.audit.service import record_audit_event
 from app.auth.dependencies import CurrentUserDep, DbDep, require_roles
 from app.core.crypto import sign_payload
 from app.core.enums import UserRole
+from app.core.identity_client import IdentityServiceClient, IdentityServiceError
 from app.credential_definitions.models import CredentialDefinition
 from app.credentials.models import CredentialIssuance
 from app.credentials.schemas import (
@@ -104,7 +105,31 @@ def _create_single_offer(
             CredentialIssuance.organisation_id == issuer.organisation_id
         )
     )
-    rev_index = (max_idx + 1) if max_idx is not None else 0
+    rev_index = (max_idx + 1) if max_idx is not None else 1
+
+    credo_exchange_id: str | None = None
+    credo_thread_id: str | None = None
+    credo_state: str | None = None
+    didcomm_invitation_url: str | None = None
+    if payload.use_credo and cred_def.ledger_cred_def_id:
+        try:
+            credo_res = IdentityServiceClient().create_credential_offer(
+                cred_def_id=cred_def.ledger_cred_def_id,
+                attributes=[
+                    {"name": k, "value": str(payload.claims[k])}
+                    for k in schema.attributes
+                ],
+                connection_id=payload.connection_id,
+                rev_reg_id=cred_def.rev_reg_id,
+                rev_index=rev_index if cred_def.rev_reg_id else None,
+                label=org.name,
+            )
+            credo_exchange_id = credo_res.get("exchangeId")
+            credo_thread_id = credo_res.get("threadId")
+            credo_state = credo_res.get("state")
+            didcomm_invitation_url = credo_res.get("invitationUrl")
+        except IdentityServiceError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
 
     credential_payload: dict[str, Any] = {
         "credential_id": issuance_id,
@@ -138,6 +163,11 @@ def _create_single_offer(
         co_attestation_required=chain.co_attestation_required,
         revocation_index=rev_index,
         offer_signature=signature,
+        credo_exchange_id=credo_exchange_id,
+        credo_thread_id=credo_thread_id,
+        credo_state=credo_state,
+        rev_reg_id=cred_def.rev_reg_id,
+        revocation_state="active",
         expires_at=expires_at,
         created_at=now,
     )
@@ -163,11 +193,14 @@ def _create_single_offer(
         "schema_name": schema.name,
         "schema_version": schema.version,
         "status": issuance.status,
+        "credo_exchange_id": credo_exchange_id,
+        "didcomm_invitation_url": didcomm_invitation_url,
     }
     return CredentialOfferEnvelopeResponse(
         issuance=CredentialIssuanceResponse.model_validate(issuance),
         qr_invitation=qr_invitation,
         signed_credential_preview={
+            "format": "didwork-offline-preview-v1",
             "payload": credential_payload,
             "signature": signature,
         },
@@ -257,6 +290,56 @@ def co_attest_offer(
     return issuance
 
 
+@router.post("/offers/{offer_id}/sync-credo", response_model=CredentialIssuanceResponse)
+def sync_credential_offer_with_credo(
+    offer_id: str,
+    current_user: CurrentUserDep,
+    db: DbDep,
+) -> CredentialIssuance:
+    issuance = db.get(CredentialIssuance, offer_id)
+    if not issuance:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Credential offer not found"
+        )
+    if not issuance.credo_exchange_id:
+        return issuance
+    try:
+        credo_data = IdentityServiceClient().get_credential_exchange(
+            issuance.credo_exchange_id
+        )
+    except IdentityServiceError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
+    credo_state = credo_data.get("state")
+    issuance.credo_state = credo_state
+    if credo_state == "done" and issuance.status == "offered":
+        issuance.status = "issued"
+        issuance.issued_at = datetime.now(timezone.utc)
+        record_audit_event(
+            db,
+            actor_user_id=current_user.id,
+            actor_org_id=issuance.organisation_id,
+            action="credential_issued",
+            credential_type=issuance.credential_type,
+            reference_id=issuance.id,
+            result="issued",
+        )
+    elif credo_state == "abandoned" and issuance.status == "offered":
+        issuance.status = "rejected"
+        record_audit_event(
+            db,
+            actor_user_id=current_user.id,
+            actor_org_id=issuance.organisation_id,
+            action="credential_rejected",
+            credential_type=issuance.credential_type,
+            reference_id=issuance.id,
+            result="rejected",
+        )
+    db.commit()
+    db.refresh(issuance)
+    return issuance
+
+
 @router.post("/offers/{offer_id}/accept", response_model=CredentialIssuanceResponse)
 def accept_credential_offer(
     offer_id: str,
@@ -292,6 +375,56 @@ def accept_credential_offer(
     return issuance
 
 
+@router.post("/offers/{offer_id}/sync-credo", response_model=CredentialIssuanceResponse)
+def sync_credential_offer_with_credo(
+    offer_id: str,
+    current_user: CurrentUserDep,
+    db: DbDep,
+) -> CredentialIssuance:
+    issuance = db.get(CredentialIssuance, offer_id)
+    if not issuance:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Credential offer not found"
+        )
+    if not issuance.credo_exchange_id:
+        return issuance
+    try:
+        credo_data = IdentityServiceClient().get_credential_exchange(
+            issuance.credo_exchange_id
+        )
+    except IdentityServiceError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
+    credo_state = credo_data.get("state")
+    issuance.credo_state = credo_state
+    if credo_state == "done" and issuance.status == "offered":
+        issuance.status = "issued"
+        issuance.issued_at = datetime.now(timezone.utc)
+        record_audit_event(
+            db,
+            actor_user_id=current_user.id,
+            actor_org_id=issuance.organisation_id,
+            action="credential_issued",
+            credential_type=issuance.credential_type,
+            reference_id=issuance.id,
+            result="issued",
+        )
+    elif credo_state == "abandoned" and issuance.status == "offered":
+        issuance.status = "rejected"
+        record_audit_event(
+            db,
+            actor_user_id=current_user.id,
+            actor_org_id=issuance.organisation_id,
+            action="credential_rejected",
+            credential_type=issuance.credential_type,
+            reference_id=issuance.id,
+            result="rejected",
+        )
+    db.commit()
+    db.refresh(issuance)
+    return issuance
+
+
 @router.post("/offers/{offer_id}/reject", response_model=CredentialIssuanceResponse)
 def reject_credential_offer(
     offer_id: str,
@@ -319,6 +452,56 @@ def reject_credential_offer(
         reference_id=issuance.id,
         result="rejected",
     )
+    db.commit()
+    db.refresh(issuance)
+    return issuance
+
+
+@router.post("/offers/{offer_id}/sync-credo", response_model=CredentialIssuanceResponse)
+def sync_credential_offer_with_credo(
+    offer_id: str,
+    current_user: CurrentUserDep,
+    db: DbDep,
+) -> CredentialIssuance:
+    issuance = db.get(CredentialIssuance, offer_id)
+    if not issuance:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Credential offer not found"
+        )
+    if not issuance.credo_exchange_id:
+        return issuance
+    try:
+        credo_data = IdentityServiceClient().get_credential_exchange(
+            issuance.credo_exchange_id
+        )
+    except IdentityServiceError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
+    credo_state = credo_data.get("state")
+    issuance.credo_state = credo_state
+    if credo_state == "done" and issuance.status == "offered":
+        issuance.status = "issued"
+        issuance.issued_at = datetime.now(timezone.utc)
+        record_audit_event(
+            db,
+            actor_user_id=current_user.id,
+            actor_org_id=issuance.organisation_id,
+            action="credential_issued",
+            credential_type=issuance.credential_type,
+            reference_id=issuance.id,
+            result="issued",
+        )
+    elif credo_state == "abandoned" and issuance.status == "offered":
+        issuance.status = "rejected"
+        record_audit_event(
+            db,
+            actor_user_id=current_user.id,
+            actor_org_id=issuance.organisation_id,
+            action="credential_rejected",
+            credential_type=issuance.credential_type,
+            reference_id=issuance.id,
+            result="rejected",
+        )
     db.commit()
     db.refresh(issuance)
     return issuance

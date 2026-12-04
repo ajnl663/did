@@ -26,5 +26,6 @@ class CredentialDefinition(Base):
     tag: Mapped[str] = mapped_column(String(80), nullable=False, default="default")
     support_revocation: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     ledger_cred_def_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    rev_reg_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
     status: Mapped[str] = mapped_column(String(30), nullable=False, default="active")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)

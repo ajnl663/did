@@ -46,6 +46,8 @@ export interface OfflinePresentation {
 export interface OfflineVerificationResult {
   outcome: "VALID" | "INVALID" | "STALE";
   reason: string;
+  credentialFormat?: "didwork-offline-signed-v1";
+  offlineLimitations?: string;
   staleAction?: "reject" | "flag" | "accept";
   disclosedAttributes: Record<string, unknown>;
   predicateResults: {
@@ -538,6 +540,8 @@ export class LocalOfflineVerifier {
     ) {
       return {
         outcome: "STALE",
+        credentialFormat: "didwork-offline-signed-v1",
+        offlineLimitations: `Trust bundle generated at ${bundle.payload.generated_at} has exceeded freshness limits; revocations after that time cannot be detected offline.`,
         staleAction: policy.stale_behavior,
         reason: `Trust bundle age (${ageHours.toFixed(1)}h) exceeds policy limit (${policy.max_bundle_age_hours}h); policy action: ${policy.stale_behavior}`,
         disclosedAttributes: mergedDisclosed,
@@ -548,6 +552,8 @@ export class LocalOfflineVerifier {
 
     return {
       outcome: "VALID",
+      credentialFormat: "didwork-offline-signed-v1",
+      offlineLimitations: `Verified against offline trust bundle generated at ${bundle.payload.generated_at}; revocations published after this timestamp cannot be known until online sync.`,
       reason: "Proof, issuer accreditation chain, revocation status, and bundle freshness verified locally",
       disclosedAttributes: mergedDisclosed,
       predicateResults,

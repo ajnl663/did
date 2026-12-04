@@ -10,6 +10,8 @@ class SchemaCreateRequest(BaseModel):
     credential_type: CredentialType
     attributes: list[str] = Field(min_length=1)
     ledger_schema_id: str | None = None
+    publish_to_ledger: bool = False
+    issuer_did: str | None = None
 
 
 class SchemaResponse(BaseModel):

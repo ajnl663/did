@@ -44,6 +44,8 @@ interface ProofRequestRes {
   id: string;
   nonce: string;
   credential_type: string;
+  credo_exchange_id?: string | null;
+  credo_state?: string | null;
   qr_payload: Record<string, unknown>;
 }
 
@@ -526,11 +528,37 @@ export default function App() {
               </div>
 
               <div className="pt-2 border-t border-slate-200 dark:border-zinc-800 dark:border-zinc-800">
-                <div className="flex items-center justify-between mb-3">
-                  <span className="text-sm font-semibold text-slate-800">
+                <div className="flex items-center justify-between flex-wrap gap-2 mb-3">
+                  <span className="text-sm font-semibold text-slate-800 dark:text-zinc-200">
                     3. Verify Worker Presentation
                   </span>
-                  {!scanningCam ? (
+                  <div className="flex items-center gap-2">
+                    {!offlineMode && token && activeRequest.credo_exchange_id && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          setError(null);
+                          setIsVerifying(true);
+                          try {
+                            const res = await apiRequest<VerificationResultData>(
+                              `/api/v1/verification/requests/${activeRequest.id}/sync-credo`,
+                              { method: "POST" },
+                              token
+                            );
+                            setVerifyResult(res);
+                            await refreshAll(token);
+                          } catch (err) {
+                            setError((err as Error).message);
+                          } finally {
+                            setIsVerifying(false);
+                          }
+                        }}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 px-3 py-1.5 text-xs font-semibold text-white"
+                      >
+                        Sync Credo Proof
+                      </button>
+                    )}
+                    {!scanningCam ? (
                     <button
                       type="button"
                       onClick={startWebcamScan}
@@ -548,6 +576,7 @@ export default function App() {
                       Stop Camera
                     </button>
                   )}
+                  </div>
                 </div>
 
                 {scanningCam && (

@@ -10,6 +10,8 @@ class CredentialOfferCreateRequest(BaseModel):
     claims: dict[str, Any]
     supporting_evidence_ref: str | None = Field(default=None, max_length=500)
     valid_days: int | None = Field(default=365, ge=1, le=3650)
+    connection_id: str | None = None
+    use_credo: bool = True
 
 
 class BulkCredentialOfferRequest(BaseModel):
@@ -37,6 +39,13 @@ class CredentialIssuanceResponse(BaseModel):
     co_attested_by_org_id: str | None
     revocation_index: int | None
     offer_signature: str
+    credo_exchange_id: str | None = None
+    credo_thread_id: str | None = None
+    credo_state: str | None = None
+    rev_reg_id: str | None = None
+    revocation_state: str | None = None
+    revoked_at: datetime | None = None
+    revocation_reason: str | None = None
     expires_at: datetime | None
     created_at: datetime
     issued_at: datetime | None

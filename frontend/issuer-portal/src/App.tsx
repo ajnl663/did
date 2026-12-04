@@ -72,13 +72,13 @@ export default function App() {
   const [accreditations, setAccreditations] = useState<Accreditation[]>([]);
   const [chain, setChain] = useState<TrustChainResponse | null>(null);
   const [schemas, setSchemas] = useState<
-    { id: string; name: string; version: string; credential_type: string; attributes: string[] }[]
+    { id: string; name: string; version: string; credential_type: string; attributes: string[]; ledger_schema_id?: string | null }[]
   >([]);
   const [credDefs, setCredDefs] = useState<
-    { id: string; schema_id: string; tag: string; status: string }[]
+    { id: string; schema_id: string; tag: string; status: string; ledger_cred_def_id?: string | null; rev_reg_id?: string | null }[]
   >([]);
   const [issuances, setIssuances] = useState<
-    { id: string; credential_type: string; worker_reference: string; status: string; created_at: string }[]
+    { id: string; credential_type: string; worker_reference: string; status: string; credo_exchange_id?: string | null; credo_state?: string | null; created_at: string }[]
   >([]);
   const [lastOfferJson, setLastOfferJson] = useState<string | null>(null);
   const [lastSignedCredJson, setLastSignedCredJson] = useState<string | null>(null);
@@ -302,6 +302,7 @@ export default function App() {
     if (!token || !selectedSchemaId) return;
     setError(null);
     try {
+      const selectedSchema = schemas.find((s) => s.id === selectedSchemaId);
       await apiRequest(
         "/api/v1/credential-definitions",
         {
@@ -310,6 +311,7 @@ export default function App() {
             schema_id: selectedSchemaId,
             tag: cdTag,
             support_revocation: true,
+            publish_to_ledger: Boolean(selectedSchema?.ledger_schema_id),
           }),
         },
         token
@@ -931,8 +933,37 @@ export default function App() {
                         <td className="px-6 py-3 font-mono text-xs">{item.id}</td>
                         <td className="px-6 py-3 font-medium">{item.worker_reference}</td>
                         <td className="px-6 py-3">{item.credential_type}</td>
-                        <td className="px-6 py-3"><StatusBadge status={item.status} /></td>
                         <td className="px-6 py-3">
+                          <div className="flex items-center gap-2">
+                            <StatusBadge status={item.status} />
+                            {item.credo_state && (
+                              <span className="text-xs font-mono text-slate-500 dark:text-zinc-400">
+                                ({item.credo_state})
+                              </span>
+                            )}
+                          </div>
+                        </td>
+                        <td className="px-6 py-3 flex items-center gap-2">
+                          {item.status === "offered" && item.credo_exchange_id && (
+                            <button
+                              onClick={async () => {
+                                if (!token) return;
+                                try {
+                                  await apiRequest(
+                                    `/api/v1/credentials/offers/${item.id}/sync-credo`,
+                                    { method: "POST" },
+                                    token
+                                  );
+                                  await refreshDashboard(token);
+                                } catch (err) {
+                                  setError((err as Error).message);
+                                }
+                              }}
+                              className="rounded-md bg-blue-600 hover:bg-blue-700 px-2.5 py-1 text-xs font-semibold text-white"
+                            >
+                              Sync Credo
+                            </button>
+                          )}
                           {item.status === "issued" && (
                             <button
                               onClick={() => handleRevokeCredential(item.id)}

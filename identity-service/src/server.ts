@@ -1,6 +1,6 @@
 import "dotenv/config";
 import express from "express";
-import { createIdentityAgent } from "./agent/credoAgent.js";
+import { checkIndyConnectivity, createIdentityAgent } from "./agent/credoAgent.js";
 import { createDidRouter } from "./did/didRoutes.js";
 import { createAnonCredsRouter } from "./anoncreds/anoncredsRoutes.js";
 import { createDidCommRouter } from "./didcomm/didcommRoutes.js";
@@ -10,25 +10,47 @@ export async function createApp(options?: {
   walletKey?: string;
   inMemory?: boolean;
   disableIndy?: boolean;
+  endorserSeed?: string;
+  connectOnStartup?: boolean;
+  didcommPort?: number;
+  didcommEndpoint?: string;
+  tailsBaseUrl?: string;
+  tailsDirectoryPath?: string;
 }) {
   const ctx = await createIdentityAgent(options);
   const app = express();
   app.use(express.json());
+  app.use("/tails", express.static(ctx.tailsDirectoryPath));
 
   app.get("/", (_req, res) => {
     res.json({
       service: "didwork-identity-service",
       status: "running",
       health: "/health",
+      ready: "/ready",
     });
   });
 
-  app.get("/health", (_req, res) => {
+  app.get("/health", async (_req, res) => {
+    const indyStatus = await checkIndyConnectivity(ctx);
+    ctx.indyConnected = indyStatus.indyConnected;
     res.json({
       status: "ok",
       service: "didwork-identity-service",
-      indyConnected: ctx.indyConnected,
-      indyNamespace: ctx.indyNamespace,
+      ...indyStatus,
+    });
+  });
+
+  app.get("/ready", async (_req, res) => {
+    const indyStatus = await checkIndyConnectivity(ctx);
+    ctx.indyConnected = indyStatus.indyConnected;
+    const isReady =
+      indyStatus.agentInitialized &&
+      (!indyStatus.indyConfigured || (indyStatus.indyReachable && indyStatus.ledgerReadSuccessful));
+    res.status(isReady ? 200 : 503).json({
+      status: isReady ? "ready" : "not_ready",
+      service: "didwork-identity-service",
+      ...indyStatus,
     });
   });
 

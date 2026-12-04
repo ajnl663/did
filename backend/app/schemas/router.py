@@ -5,6 +5,7 @@ from sqlalchemy import select
 
 from app.auth.dependencies import CurrentUserDep, DbDep, require_roles
 from app.core.enums import CredentialType, UserRole
+from app.core.identity_client import IdentityServiceClient, IdentityServiceError
 from app.schemas.models import CredentialSchema
 from app.schemas.schemas import SchemaCreateRequest, SchemaResponse
 from app.users.models import User
@@ -106,15 +107,58 @@ def create_schema(
             detail="Schema name and version already exist; register a new version instead",
         )
 
+    ledger_schema_id = payload.ledger_schema_id
+    if payload.publish_to_ledger and not ledger_schema_id:
+        try:
+            res = IdentityServiceClient().register_schema(
+                issuer_id=payload.issuer_did,
+                name=payload.name.strip(),
+                version=payload.version.strip(),
+                attr_names=[a.strip() for a in payload.attributes if a.strip()],
+            )
+            ledger_schema_id = res["schemaId"]
+        except IdentityServiceError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
     schema = CredentialSchema(
         name=payload.name.strip(),
         version=payload.version.strip(),
         credential_type=payload.credential_type.value,
         attributes=[a.strip() for a in payload.attributes if a.strip()],
-        ledger_schema_id=payload.ledger_schema_id,
+        ledger_schema_id=ledger_schema_id,
         created_by_user_id=admin_user.id,
     )
     db.add(schema)
+    db.commit()
+    db.refresh(schema)
+    return schema
+
+
+@router.post("/{schema_id}/publish", response_model=SchemaResponse)
+def publish_schema_to_ledger(
+    schema_id: str,
+    admin_user: GovernanceAdminDep,
+    db: DbDep,
+    issuer_did: str | None = None,
+) -> CredentialSchema:
+    _ = admin_user
+    schema = db.get(CredentialSchema, schema_id)
+    if not schema:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Schema not found"
+        )
+    if schema.ledger_schema_id:
+        return schema
+    try:
+        res = IdentityServiceClient().register_schema(
+            issuer_id=issuer_did,
+            name=schema.name,
+            version=schema.version,
+            attr_names=schema.attributes,
+        )
+    except IdentityServiceError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    schema.ledger_schema_id = res["schemaId"]
     db.commit()
     db.refresh(schema)
     return schema

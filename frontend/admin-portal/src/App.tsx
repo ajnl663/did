@@ -85,7 +85,7 @@ export default function App() {
   const [orgs, setOrgs] = useState<Organisation[]>([]);
   const [accreditations, setAccreditations] = useState<Accreditation[]>([]);
   const [schemas, setSchemas] = useState<
-    { id: string; name: string; version: string; credential_type: string }[]
+    { id: string; name: string; version: string; credential_type: string; ledger_schema_id?: string | null }[]
   >([]);
   const [bundles, setBundles] = useState<
     { id: string; version: number; generated_at: string; expires_at: string; signature: string }[]
@@ -839,11 +839,35 @@ export default function App() {
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               {schemas.map((s) => (
-                <div key={s.id} className="rounded-lg border border-slate-200 dark:border-zinc-800 bg-slate-50 dark:bg-zinc-950 p-3 text-sm">
-                  <div className="font-semibold text-slate-900 dark:text-zinc-50">{s.name}</div>
-                  <div className="text-xs text-slate-500 dark:text-zinc-400">
-                    v{s.version} • {s.credential_type}
+                <div key={s.id} className="rounded-lg border border-slate-200 dark:border-zinc-800 bg-slate-50 dark:bg-zinc-950 p-3 text-sm flex items-start justify-between gap-2">
+                  <div>
+                    <div className="font-semibold text-slate-900 dark:text-zinc-50">{s.name}</div>
+                    <div className="text-xs text-slate-500 dark:text-zinc-400">
+                      v{s.version} • {s.credential_type}
+                    </div>
+                    {s.ledger_schema_id && (
+                      <div className="mt-1 font-mono text-[11px] text-emerald-700 dark:text-emerald-400 break-all">
+                        Indy: {s.ledger_schema_id}
+                      </div>
+                    )}
                   </div>
+                  {!s.ledger_schema_id && (
+                    <button
+                      onClick={async () => {
+                        if (!token) return;
+                        setError(null);
+                        try {
+                          await apiRequest(`/api/v1/schemas/${s.id}/publish`, { method: "POST" }, token);
+                          await refreshAll(token);
+                        } catch (err) {
+                          setError((err as Error).message);
+                        }
+                      }}
+                      className="shrink-0 rounded-md bg-blue-600 hover:bg-blue-700 px-2.5 py-1 text-xs font-semibold text-white"
+                    >
+                      Publish to Indy
+                    </button>
+                  )}
                 </div>
               ))}
             </div>
