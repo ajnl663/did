@@ -125,6 +125,13 @@ export default function App() {
   ]);
   const [canDelegate, setCanDelegate] = useState(true);
 
+  const [schemaName, setSchemaName] = useState("");
+  const [schemaVersion, setSchemaVersion] = useState("1.0");
+  const [schemaCredType, setSchemaCredType] = useState("work_history");
+  const [schemaAttrs, setSchemaAttrs] = useState("worker_reference, work_category, months_of_experience");
+  const [schemaPublishIndy, setSchemaPublishIndy] = useState(false);
+  const [schemaSuccess, setSchemaSuccess] = useState<string | null>(null);
+
   useEffect(() => {
     apiRequest<HealthResponse>("/health")
       .then(setHealth)
@@ -339,9 +346,51 @@ export default function App() {
   async function handleBootstrapSchemas() {
     if (!token) return;
     setError(null);
+    setSchemaSuccess(null);
     try {
       await apiRequest("/api/v1/schemas/bootstrap-defaults", { method: "POST" }, token);
       await refreshAll(token);
+      setSchemaSuccess("Default schemas bootstrapped.");
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  }
+
+  async function handleCreateSchema(e: FormEvent) {
+    e.preventDefault();
+    if (!token) return;
+    setError(null);
+    setSchemaSuccess(null);
+    const attributes = schemaAttrs
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (attributes.length === 0) {
+      setError("Enter at least one comma-separated attribute name");
+      return;
+    }
+    try {
+      const created = await apiRequest<{ name: string; version: string; ledger_schema_id?: string | null }>(
+        "/api/v1/schemas",
+        {
+          method: "POST",
+          body: JSON.stringify({
+            name: schemaName.trim(),
+            version: schemaVersion.trim(),
+            credential_type: schemaCredType,
+            attributes,
+            publish_to_ledger: schemaPublishIndy,
+          }),
+        },
+        token
+      );
+      setSchemaName("");
+      await refreshAll(token);
+      setSchemaSuccess(
+        created.ledger_schema_id
+          ? `Schema '${created.name} v${created.version}' created & published to Indy (${created.ledger_schema_id}).`
+          : `Schema '${created.name} v${created.version}' created.`
+      );
     } catch (err) {
       setError((err as Error).message);
     }
@@ -599,24 +648,30 @@ export default function App() {
                       </td>
                       <td className="px-6 py-3.5">
                         <div className="flex flex-wrap gap-1.5">
-                          <button
-                            onClick={() => handleStatusChange(org.id, "approved")}
-                            className="rounded-md bg-emerald-600 hover:bg-emerald-700 px-2.5 py-1 text-xs font-semibold text-white"
-                          >
-                            Approve
-                          </button>
-                          <button
-                            onClick={() => handleStatusChange(org.id, "suspended")}
-                            className="rounded-md bg-slate-200 hover:bg-slate-300 px-2.5 py-1 text-xs font-semibold text-slate-800"
-                          >
-                            Suspend
-                          </button>
-                          <button
-                            onClick={() => handleStatusChange(org.id, "revoked")}
-                            className="rounded-md bg-rose-600 hover:bg-rose-700 px-2.5 py-1 text-xs font-semibold text-white"
-                          >
-                            Revoke
-                          </button>
+                          {org.status !== "approved" && (
+                            <button
+                              onClick={() => handleStatusChange(org.id, "approved")}
+                              className="rounded-md bg-emerald-600 hover:bg-emerald-700 px-2.5 py-1 text-xs font-semibold text-white"
+                            >
+                              Approve
+                            </button>
+                          )}
+                          {org.status === "approved" && (
+                            <button
+                              onClick={() => handleStatusChange(org.id, "suspended")}
+                              className="rounded-md bg-slate-200 hover:bg-slate-300 px-2.5 py-1 text-xs font-semibold text-slate-800"
+                            >
+                              Suspend
+                            </button>
+                          )}
+                          {(org.status === "approved" || org.status === "suspended") && (
+                            <button
+                              onClick={() => handleStatusChange(org.id, "revoked")}
+                              className="rounded-md bg-rose-600 hover:bg-rose-700 px-2.5 py-1 text-xs font-semibold text-white"
+                            >
+                              Revoke
+                            </button>
+                          )}
                           <button
                             onClick={() => inspectChain(org.id)}
                             className="rounded-md border border-slate-300 bg-white hover:bg-slate-50 dark:bg-zinc-950 dark:hover:bg-zinc-800/60 px-2.5 py-1 text-xs font-semibold text-slate-700 dark:text-zinc-300"
@@ -676,6 +731,43 @@ export default function App() {
             onRevoke={handleRevokeAccreditation}
             onInspectChain={inspectChain}
           />
+          {chainResult && (
+            <div className="bg-white dark:bg-zinc-900 rounded-xl border border-slate-200 dark:border-zinc-800 p-6 shadow-sm">
+              <div className="flex items-center justify-between mb-3">
+                <h3 className="text-base font-semibold text-slate-900 dark:text-zinc-50">
+                  Trust Chain: {chainResult.organisation_name}
+                </h3>
+                <div className="flex items-center gap-2">
+                  <StatusBadge status={chainResult.valid ? "VALID" : "INVALID"} />
+                  <button
+                    type="button"
+                    onClick={() => setChainResult(null)}
+                    className="rounded-md border border-slate-300 dark:border-zinc-700 px-2 py-0.5 text-xs text-slate-600 dark:text-zinc-300"
+                  >
+                    Close
+                  </button>
+                </div>
+              </div>
+              {chainResult.reason && (
+                <p className="text-sm text-rose-600 mb-2">Reason: {chainResult.reason}</p>
+              )}
+              <p className="text-xs text-slate-500 dark:text-zinc-400 mb-3">
+                Depth: {chainResult.depth} | Effective Types:{" "}
+                {chainResult.effective_credential_types.join(", ") || "None"}
+              </p>
+              <div className="space-y-2">
+                {chainResult.chain.map((link) => (
+                  <div
+                    key={link.accreditation_id}
+                    className="rounded-lg border border-slate-200 dark:border-zinc-800 bg-slate-50 dark:bg-zinc-950 p-3 text-xs text-slate-700 dark:text-zinc-300"
+                  >
+                    {link.parent_name} → {link.child_name} (Tier {link.accreditation_tier}) |{" "}
+                    Signature: {link.signature_valid ? "Valid" : "Invalid"}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
 
           {root && (
             <div className="bg-white dark:bg-zinc-900 rounded-xl border border-slate-200 dark:border-zinc-800 dark:border-zinc-800 p-6 shadow-sm">
@@ -837,6 +929,69 @@ export default function App() {
                 Bootstrap 4 Default Schemas
               </button>
             </div>
+            {schemaSuccess && (
+              <div className="mb-4 rounded-lg border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/60 px-4 py-2.5 text-sm text-emerald-700 dark:text-emerald-300">
+                {schemaSuccess}
+              </div>
+            )}
+            <form onSubmit={handleCreateSchema} className="mb-4 rounded-lg border border-slate-200 dark:border-zinc-800 bg-slate-50 dark:bg-zinc-950 p-4 grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
+              <div className="md:col-span-3">
+                <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">Schema Name</label>
+                <input
+                  className="w-full rounded-lg border border-slate-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-3 py-2 text-sm text-slate-900 dark:text-zinc-100"
+                  placeholder="e.g. didwork_safety_cert"
+                  value={schemaName}
+                  onChange={(e) => setSchemaName(e.target.value)}
+                  required
+                />
+              </div>
+              <div className="md:col-span-2">
+                <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">Version</label>
+                <input
+                  className="w-full rounded-lg border border-slate-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-3 py-2 text-sm text-slate-900 dark:text-zinc-100"
+                  placeholder="1.0"
+                  value={schemaVersion}
+                  onChange={(e) => setSchemaVersion(e.target.value)}
+                  required
+                />
+              </div>
+              <div className="md:col-span-2">
+                <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">Category</label>
+                <select
+                  className="w-full rounded-lg border border-slate-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-3 py-2 text-sm text-slate-900 dark:text-zinc-100"
+                  value={schemaCredType}
+                  onChange={(e) => setSchemaCredType(e.target.value)}
+                >
+                  <option value="identity">identity</option>
+                  <option value="work_history">work_history</option>
+                  <option value="skill">skill</option>
+                  <option value="welfare_eligibility">welfare_eligibility</option>
+                </select>
+              </div>
+              <div className="md:col-span-3">
+                <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">Attributes (comma-separated)</label>
+                <input
+                  className="w-full rounded-lg border border-slate-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-3 py-2 text-sm text-slate-900 dark:text-zinc-100"
+                  value={schemaAttrs}
+                  onChange={(e) => setSchemaAttrs(e.target.value)}
+                  required
+                />
+              </div>
+              <div className="md:col-span-2 flex flex-col gap-2">
+                <CheckboxTile
+                  compact
+                  checked={schemaPublishIndy}
+                  onChange={() => setSchemaPublishIndy(!schemaPublishIndy)}
+                  label="Publish to Indy"
+                />
+                <button
+                  type="submit"
+                  className="w-full rounded-lg bg-emerald-600 hover:bg-emerald-700 px-3 py-2 text-sm font-semibold text-white"
+                >
+                  Create Schema
+                </button>
+              </div>
+            </form>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               {schemas.map((s) => (
                 <div key={s.id} className="rounded-lg border border-slate-200 dark:border-zinc-800 bg-slate-50 dark:bg-zinc-950 p-3 text-sm flex items-start justify-between gap-2">
@@ -856,9 +1011,11 @@ export default function App() {
                       onClick={async () => {
                         if (!token) return;
                         setError(null);
+                        setSchemaSuccess(null);
                         try {
                           await apiRequest(`/api/v1/schemas/${s.id}/publish`, { method: "POST" }, token);
                           await refreshAll(token);
+                          setSchemaSuccess(`Schema '${s.name} v${s.version}' published to Indy ledger.`);
                         } catch (err) {
                           setError((err as Error).message);
                         }

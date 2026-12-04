@@ -111,6 +111,7 @@ def _create_single_offer(
     credo_thread_id: str | None = None
     credo_state: str | None = None
     didcomm_invitation_url: str | None = None
+    short_invitation_url: str | None = None
     if payload.use_credo and cred_def.ledger_cred_def_id:
         try:
             credo_res = IdentityServiceClient().create_credential_offer(
@@ -128,6 +129,7 @@ def _create_single_offer(
             credo_thread_id = credo_res.get("threadId")
             credo_state = credo_res.get("state")
             didcomm_invitation_url = credo_res.get("invitationUrl")
+            short_invitation_url = credo_res.get("shortInvitationUrl")
         except IdentityServiceError as exc:
             raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
 
@@ -195,6 +197,7 @@ def _create_single_offer(
         "status": issuance.status,
         "credo_exchange_id": credo_exchange_id,
         "didcomm_invitation_url": didcomm_invitation_url,
+        "short_invitation_url": short_invitation_url,
     }
     return CredentialOfferEnvelopeResponse(
         issuance=CredentialIssuanceResponse.model_validate(issuance),
@@ -290,6 +293,43 @@ def co_attest_offer(
     return issuance
 
 
+@router.get("/offers/{offer_id}/qr")
+def get_offer_qr(
+    offer_id: str,
+    current_user: CurrentUserDep,
+    db: DbDep,
+) -> dict[str, Any]:
+    _ = current_user
+    issuance = db.get(CredentialIssuance, offer_id)
+    if not issuance:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Credential offer not found"
+        )
+    didcomm_url: str | None = None
+    short_url: str | None = None
+    if issuance.credo_exchange_id:
+        try:
+            credo_data = IdentityServiceClient().get_credential_exchange(
+                issuance.credo_exchange_id
+            )
+            didcomm_url = credo_data.get("invitationUrl")
+            short_url = credo_data.get("shortInvitationUrl")
+        except IdentityServiceError:
+            didcomm_url = None
+            short_url = None
+    return {
+        "type": "didwork/credential-offer/v1",
+        "offer_id": issuance.id,
+        "issuer_org_id": issuance.organisation_id,
+        "credential_type": issuance.credential_type,
+        "worker_reference": issuance.worker_reference,
+        "status": issuance.status,
+        "credo_exchange_id": issuance.credo_exchange_id,
+        "didcomm_invitation_url": didcomm_url,
+        "short_invitation_url": short_url,
+    }
+
+
 @router.post("/offers/{offer_id}/sync-credo", response_model=CredentialIssuanceResponse)
 def sync_credential_offer_with_credo(
     offer_id: str,
@@ -374,137 +414,29 @@ def accept_credential_offer(
     db.refresh(issuance)
     return issuance
 
-
-@router.post("/offers/{offer_id}/sync-credo", response_model=CredentialIssuanceResponse)
-def sync_credential_offer_with_credo(
-    offer_id: str,
-    current_user: CurrentUserDep,
+@router.get("/pending-co-attestation", response_model=list[CredentialIssuanceResponse])
+def list_pending_co_attestations(
+    co_attestor: Annotated[
+        User, Depends(require_roles(UserRole.TIER1_AUTHORITY, UserRole.TIER2_ISSUER))
+    ],
     db: DbDep,
-) -> CredentialIssuance:
-    issuance = db.get(CredentialIssuance, offer_id)
-    if not issuance:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="Credential offer not found"
+) -> list[CredentialIssuance]:
+    if not co_attestor.organisation_id:
+        return []
+    pending = list(
+        db.scalars(
+            select(CredentialIssuance)
+            .where(CredentialIssuance.status == "pending_co_attestation")
+            .order_by(CredentialIssuance.created_at.desc())
         )
-    if not issuance.credo_exchange_id:
-        return issuance
-    try:
-        credo_data = IdentityServiceClient().get_credential_exchange(
-            issuance.credo_exchange_id
-        )
-    except IdentityServiceError as exc:
-        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
-
-    credo_state = credo_data.get("state")
-    issuance.credo_state = credo_state
-    if credo_state == "done" and issuance.status == "offered":
-        issuance.status = "issued"
-        issuance.issued_at = datetime.now(timezone.utc)
-        record_audit_event(
-            db,
-            actor_user_id=current_user.id,
-            actor_org_id=issuance.organisation_id,
-            action="credential_issued",
-            credential_type=issuance.credential_type,
-            reference_id=issuance.id,
-            result="issued",
-        )
-    elif credo_state == "abandoned" and issuance.status == "offered":
-        issuance.status = "rejected"
-        record_audit_event(
-            db,
-            actor_user_id=current_user.id,
-            actor_org_id=issuance.organisation_id,
-            action="credential_rejected",
-            credential_type=issuance.credential_type,
-            reference_id=issuance.id,
-            result="rejected",
-        )
-    db.commit()
-    db.refresh(issuance)
-    return issuance
-
-
-@router.post("/offers/{offer_id}/reject", response_model=CredentialIssuanceResponse)
-def reject_credential_offer(
-    offer_id: str,
-    current_user: CurrentUserDep,
-    db: DbDep,
-) -> CredentialIssuance:
-    issuance = db.get(CredentialIssuance, offer_id)
-    if not issuance:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="Credential offer not found"
-        )
-    if issuance.status not in ("offered", "pending_co_attestation"):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Offer cannot be rejected in status '{issuance.status}'",
-        )
-
-    issuance.status = "rejected"
-    record_audit_event(
-        db,
-        actor_user_id=current_user.id,
-        actor_org_id=issuance.organisation_id,
-        action="credential_rejected",
-        credential_type=issuance.credential_type,
-        reference_id=issuance.id,
-        result="rejected",
     )
-    db.commit()
-    db.refresh(issuance)
-    return issuance
-
-
-@router.post("/offers/{offer_id}/sync-credo", response_model=CredentialIssuanceResponse)
-def sync_credential_offer_with_credo(
-    offer_id: str,
-    current_user: CurrentUserDep,
-    db: DbDep,
-) -> CredentialIssuance:
-    issuance = db.get(CredentialIssuance, offer_id)
-    if not issuance:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="Credential offer not found"
-        )
-    if not issuance.credo_exchange_id:
-        return issuance
-    try:
-        credo_data = IdentityServiceClient().get_credential_exchange(
-            issuance.credo_exchange_id
-        )
-    except IdentityServiceError as exc:
-        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
-
-    credo_state = credo_data.get("state")
-    issuance.credo_state = credo_state
-    if credo_state == "done" and issuance.status == "offered":
-        issuance.status = "issued"
-        issuance.issued_at = datetime.now(timezone.utc)
-        record_audit_event(
-            db,
-            actor_user_id=current_user.id,
-            actor_org_id=issuance.organisation_id,
-            action="credential_issued",
-            credential_type=issuance.credential_type,
-            reference_id=issuance.id,
-            result="issued",
-        )
-    elif credo_state == "abandoned" and issuance.status == "offered":
-        issuance.status = "rejected"
-        record_audit_event(
-            db,
-            actor_user_id=current_user.id,
-            actor_org_id=issuance.organisation_id,
-            action="credential_rejected",
-            credential_type=issuance.credential_type,
-            reference_id=issuance.id,
-            result="rejected",
-        )
-    db.commit()
-    db.refresh(issuance)
-    return issuance
+    visible: list[CredentialIssuance] = []
+    for item in pending:
+        chain = resolve_trust_chain(db, item.organisation_id)
+        parent_ids = {link.parent_org_id for link in chain.chain}
+        if chain.valid and co_attestor.organisation_id in parent_ids:
+            visible.append(item)
+    return visible
 
 
 @router.get("", response_model=list[CredentialIssuanceResponse])

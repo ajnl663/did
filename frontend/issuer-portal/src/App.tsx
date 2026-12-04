@@ -83,11 +83,28 @@ export default function App() {
   const [lastOfferJson, setLastOfferJson] = useState<string | null>(null);
   const [lastSignedCredJson, setLastSignedCredJson] = useState<string | null>(null);
   const [coAttestOfferId, setCoAttestOfferId] = useState("");
+  const [coAttestSuccess, setCoAttestSuccess] = useState<string | null>(null);
+  const [credDefSuccess, setCredDefSuccess] = useState<string | null>(null);
+  const [copiedCred, setCopiedCred] = useState(false);
+  const [refreshingHistory, setRefreshingHistory] = useState(false);
+  const [syncingOfferId, setSyncingOfferId] = useState<string | null>(null);
+  const [historyFeedback, setHistoryFeedback] = useState<string | null>(null);
+  const [modalQrData, setModalQrData] = useState<{
+    offerId: string;
+    workerRef: string;
+    qrValue: string;
+    didcommUrl: string | null;
+  } | null>(null);
+  const [pendingCoAttests, setPendingCoAttests] = useState<
+    { id: string; organisation_id: string; credential_type: string; worker_reference: string; status: string; created_at: string }[]
+  >([]);
   const [selectedSchemaId, setSelectedSchemaId] = useState("");
   const [cdTag, setCdTag] = useState("default");
   const [selectedCredDefId, setSelectedCredDefId] = useState("");
   const [workerRef, setWorkerRef] = useState("");
   const [claimsJson, setClaimsJson] = useState("{}");
+  const [claimsMap, setClaimsMap] = useState<Record<string, string>>({});
+  const [showRawClaimsJson, setShowRawClaimsJson] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [authMode, setAuthMode] = useState<"login" | "register">("login");
 
@@ -153,9 +170,18 @@ export default function App() {
       if (chainRes.effective_credential_types.length > 0) {
         setDelegateTypes(chainRes.effective_credential_types);
       }
+      if (me.role === "tier1_authority" || me.role === "tier2_issuer") {
+        const pendingList = await apiRequest<
+          { id: string; organisation_id: string; credential_type: string; worker_reference: string; status: string; created_at: string }[]
+        >("/api/v1/credentials/pending-co-attestation", {}, activeToken).catch(() => []);
+        setPendingCoAttests(pendingList);
+      } else {
+        setPendingCoAttests([]);
+      }
     } else {
       setStaff([]);
       setChain(null);
+      setPendingCoAttests([]);
     }
   }
 
@@ -301,9 +327,10 @@ export default function App() {
     e.preventDefault();
     if (!token || !selectedSchemaId) return;
     setError(null);
+    setCredDefSuccess(null);
     try {
       const selectedSchema = schemas.find((s) => s.id === selectedSchemaId);
-      await apiRequest(
+      const created = await apiRequest<{ tag: string; ledger_cred_def_id?: string | null }>(
         "/api/v1/credential-definitions",
         {
           method: "POST",
@@ -317,6 +344,11 @@ export default function App() {
         token
       );
       await refreshDashboard(token);
+      setCredDefSuccess(
+        created.ledger_cred_def_id
+          ? `Credential Definition '${created.tag}' registered & published to Indy (${created.ledger_cred_def_id}).`
+          : `Credential Definition '${created.tag}' registered.`
+      );
     } catch (err) {
       setError((err as Error).message);
     }
@@ -327,7 +359,22 @@ export default function App() {
     if (!token || !selectedCredDefId) return;
     setError(null);
     try {
-      const parsedClaims = JSON.parse(claimsJson);
+      let parsedClaims: Record<string, unknown>;
+      if (showRawClaimsJson) {
+        parsedClaims = JSON.parse(claimsJson);
+      } else {
+        parsedClaims = Object.fromEntries(
+          Object.entries(claimsMap).map(([k, v]) => {
+            if (k === "worker_reference") {
+              return [k, workerRef];
+            }
+            if ((k === "months_of_experience" || k === "skill_level") && v.trim() !== "" && !Number.isNaN(Number(v))) {
+              return [k, Number(v)];
+            }
+            return [k, v];
+          })
+        );
+      }
       const res = await apiRequest<{
         qr_invitation: unknown;
         signed_credential_preview: unknown;
@@ -343,7 +390,15 @@ export default function App() {
         },
         token
       );
-      setLastOfferJson(JSON.stringify(res.qr_invitation));
+      const qrInv = (res.qr_invitation ?? {}) as Record<string, unknown>;
+      const compactQr = { ...qrInv };
+      const shortUrl = typeof qrInv.short_invitation_url === "string" ? qrInv.short_invitation_url : null;
+      const rawUrl = typeof qrInv.didcomm_invitation_url === "string" ? qrInv.didcomm_invitation_url : null;
+      if (rawUrl && JSON.stringify(qrInv).length > 1800) {
+        delete compactQr.didcomm_invitation_url;
+      }
+      const qrString = shortUrl || (rawUrl && rawUrl.length <= 1800 ? rawUrl : JSON.stringify(compactQr));
+      setLastOfferJson(qrString);
       setLastSignedCredJson(JSON.stringify(res.signed_credential_preview, null, 2));
       setWorkerRef("");
       await refreshDashboard(token);
@@ -352,15 +407,37 @@ export default function App() {
     }
   }
 
-  async function handleCreateDid() {
+  async function handleCreateDid(method: "indy" | "key" = "indy") {
     if (!token || !myOrg) return;
     setError(null);
     try {
       await apiRequest(
         `/api/v1/did/organisations/${myOrg.id}/create`,
-        { method: "POST", body: JSON.stringify({ method: "key" }) },
+        { method: "POST", body: JSON.stringify({ method }) },
         token
       );
+      await refreshDashboard(token);
+    } catch (err) {
+      if (method === "indy") {
+        setError(`${(err as Error).message} (Try 'Create Key DID' if VON/Credo is offline.)`);
+      } else {
+        setError((err as Error).message);
+      }
+    }
+  }
+
+  async function approveCoAttestById(offerId: string) {
+    if (!token || !offerId.trim()) return;
+    setError(null);
+    setCoAttestSuccess(null);
+    try {
+      await apiRequest(
+        `/api/v1/credentials/offers/${offerId.trim()}/co-attest`,
+        { method: "POST" },
+        token
+      );
+      setCoAttestOfferId("");
+      setCoAttestSuccess(`Co-attestation approved for offer ${offerId.trim()}. Status is now 'offered'.`);
       await refreshDashboard(token);
     } catch (err) {
       setError((err as Error).message);
@@ -369,19 +446,7 @@ export default function App() {
 
   async function handleCoAttest(e: FormEvent) {
     e.preventDefault();
-    if (!token || !coAttestOfferId.trim()) return;
-    setError(null);
-    try {
-      await apiRequest(
-        `/api/v1/credentials/offers/${coAttestOfferId.trim()}/co-attest`,
-        { method: "POST" },
-        token
-      );
-      setCoAttestOfferId("");
-      await refreshDashboard(token);
-    } catch (err) {
-      setError((err as Error).message);
-    }
+    await approveCoAttestById(coAttestOfferId);
   }
 
   async function handleRevokeCredential(issuanceId: string) {
@@ -581,7 +646,31 @@ export default function App() {
             <div className="bg-white dark:bg-zinc-900 rounded-xl border border-slate-200 dark:border-zinc-800 dark:border-zinc-800 p-6 shadow-sm space-y-3">
               <div className="flex items-center justify-between flex-wrap gap-2">
                 <h3 className="text-lg font-bold text-slate-900 dark:text-zinc-50">{myOrg.name}</h3>
+                <div className="flex items-center gap-2">
                 <StatusBadge status={myOrg.status} />
+                {(myOrg.status === "revoked" || myOrg.status === "suspended") && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      if (!token) return;
+                      setError(null);
+                      try {
+                        await apiRequest(
+                          `/api/v1/organisations/${myOrg.id}/reapply`,
+                          { method: "POST" },
+                          token
+                        );
+                        await refreshDashboard(token);
+                      } catch (err) {
+                        setError((err as Error).message);
+                      }
+                    }}
+                    className="rounded-md bg-amber-600 hover:bg-amber-700 px-2.5 py-1 text-xs font-semibold text-white"
+                  >
+                    Re-apply for Approval
+                  </button>
+                )}
+              </div>
               </div>
               {chain && (
                 <div className="text-sm text-slate-600 dark:text-zinc-400">
@@ -596,12 +685,70 @@ export default function App() {
                   DID: {myOrg.did ?? "Not registered yet"}
                 </span>
                 {!myOrg.did && (
+                  <div className="flex items-center gap-2">
+                    <button
+                      onClick={() => handleCreateDid("indy")}
+                      className="rounded-md bg-blue-600 hover:bg-blue-700 dark:bg-blue-500 dark:hover:bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white"
+                    >
+                      Create Indy DID
+                    </button>
+                    <button
+                      onClick={() => handleCreateDid("key")}
+                      className="rounded-md border border-slate-300 dark:border-zinc-700 bg-white dark:bg-zinc-950 hover:bg-slate-50 dark:hover:bg-zinc-800 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-zinc-300"
+                    >
+                      Create Key DID
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+
+          {modalQrData && (
+            <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+              <div className="w-full max-w-md rounded-xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-6 shadow-xl space-y-4">
+                <div className="flex items-center justify-between">
+                  <h4 className="text-base font-semibold text-slate-900 dark:text-zinc-50">
+                    Credential Offer QR ({modalQrData.workerRef})
+                  </h4>
                   <button
-                    onClick={handleCreateDid}
-                    className="rounded-md bg-blue-600 hover:bg-blue-700 dark:bg-blue-500 dark:hover:bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white"
+                    type="button"
+                    onClick={() => setModalQrData(null)}
+                    className="rounded-md border border-slate-300 dark:border-zinc-700 px-2.5 py-1 text-xs font-medium text-slate-600 dark:text-zinc-300"
                   >
-                    Create DID
+                    Close
                   </button>
+                </div>
+                <div className="flex justify-center bg-white p-4 rounded-xl border border-slate-200">
+                  {modalQrData.qrValue.length <= 2000 ? (
+                    <QRCodeSVG value={modalQrData.qrValue} size={220} level="L" />
+                  ) : (
+                    <div className="text-xs text-slate-600 p-4 text-center">
+                      Payload exceeds single QR capacity ({modalQrData.qrValue.length} chars). Copy the DIDComm URL below.
+                    </div>
+                  )}
+                </div>
+                {modalQrData.didcommUrl && (
+                  <div className="space-y-1">
+                    <div className="text-xs font-medium text-slate-600 dark:text-zinc-400">
+                      DIDComm Invitation URL
+                    </div>
+                    <div className="flex gap-2">
+                      <input
+                        readOnly
+                        value={modalQrData.didcommUrl}
+                        className="flex-1 rounded-lg border border-slate-300 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 px-2.5 py-1.5 font-mono text-xs text-slate-700 dark:text-zinc-300"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => navigator.clipboard?.writeText(modalQrData.didcommUrl!)}
+                        className="rounded-lg bg-blue-600 hover:bg-blue-700 px-3 py-1.5 text-xs font-semibold text-white"
+                      >
+                        Copy
+                      </button>
+                    </div>
+                  </div>
                 )}
               </div>
             </div>
@@ -614,6 +761,11 @@ export default function App() {
                   <h3 className="text-base font-semibold text-slate-900 dark:text-zinc-50 mb-4">
                     Register Credential Definition ({credDefs.length})
                   </h3>
+                  {credDefSuccess && (
+                    <div className="mb-4 rounded-lg border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/60 px-4 py-2.5 text-sm text-emerald-700 dark:text-emerald-300">
+                      {credDefSuccess}
+                    </div>
+                  )}
                   <form onSubmit={handleCreateCredDef} className="grid grid-cols-1 md:grid-cols-3 gap-4">
                     <div>
                       <label className="block text-xs font-semibold text-slate-600 dark:text-zinc-400 mb-1">Schema</label>
@@ -653,6 +805,52 @@ export default function App() {
                       </button>
                     </div>
                   </form>
+                  {credDefs.length > 0 && (
+                    <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      {credDefs.map((cd) => (
+                        <div key={cd.id} className="rounded-lg border border-slate-200 dark:border-zinc-800 bg-slate-50 dark:bg-zinc-950 p-3 text-xs flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="font-semibold text-slate-900 dark:text-zinc-100">
+                              Tag: {cd.tag} ({cd.status})
+                            </div>
+                            {cd.ledger_cred_def_id ? (
+                              <div className="mt-1 font-mono text-[11px] text-emerald-700 dark:text-emerald-400 break-all">
+                                Indy: {cd.ledger_cred_def_id}
+                              </div>
+                            ) : (
+                              <div className="mt-1 text-slate-500 dark:text-zinc-400">
+                                Not yet published to Indy ledger
+                              </div>
+                            )}
+                          </div>
+                          {!cd.ledger_cred_def_id && (
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                if (!token) return;
+                                setError(null);
+                                setCredDefSuccess(null);
+                                try {
+                                  await apiRequest(
+                                    `/api/v1/credential-definitions/${cd.id}/publish`,
+                                    { method: "POST" },
+                                    token
+                                  );
+                                  await refreshDashboard(token);
+                                  setCredDefSuccess(`Credential Definition '${cd.tag}' published to Indy ledger.`);
+                                } catch (err) {
+                                  setError((err as Error).message);
+                                }
+                              }}
+                              className="shrink-0 rounded-md bg-blue-600 hover:bg-blue-700 px-2.5 py-1 text-xs font-semibold text-white"
+                            >
+                              Publish to Indy
+                            </button>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
 
                 <div className="bg-white dark:bg-zinc-900 rounded-xl border border-slate-200 dark:border-zinc-800 dark:border-zinc-800 p-6 shadow-sm">
@@ -672,8 +870,9 @@ export default function App() {
                           const sc = schemas.find((s) => s.id === cd?.schema_id);
                           if (sc) {
                             const template = Object.fromEntries(
-                              sc.attributes.map((a) => [a, ""])
+                              sc.attributes.map((a) => [a, a === "worker_reference" ? workerRef : ""])
                             );
+                            setClaimsMap(template);
                             setClaimsJson(JSON.stringify(template, null, 2));
                           }
                         }}
@@ -692,19 +891,78 @@ export default function App() {
                       <input
                         className="w-full rounded-lg border border-slate-300 dark:border-zinc-700 bg-white dark:bg-zinc-950 text-slate-900 dark:text-zinc-50 dark:text-zinc-100 px-3 py-2 text-sm"
                         value={workerRef}
-                        onChange={(e) => setWorkerRef(e.target.value)}
-                        placeholder="e.g. wrk-mason-001"
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setWorkerRef(val);
+                          if ("worker_reference" in claimsMap) {
+                            const next = { ...claimsMap, worker_reference: val };
+                            setClaimsMap(next);
+                            setClaimsJson(JSON.stringify(next, null, 2));
+                          }
+                        }}
+                        placeholder="e.g. wrk-raju-001"
                         required
                       />
                     </div>
                     <div className="md:col-span-2">
-                      <label className="block text-xs font-semibold text-slate-600 dark:text-zinc-400 mb-1">Claims JSON</label>
-                      <textarea
-                        rows={5}
-                        className="w-full rounded-lg border border-slate-300 dark:border-zinc-700 bg-white dark:bg-zinc-950 text-slate-900 dark:text-zinc-50 dark:text-zinc-100 p-3 font-mono text-xs"
-                        value={claimsJson}
-                        onChange={(e) => setClaimsJson(e.target.value)}
-                      />
+                      <div className="flex items-center justify-between mb-2">
+                        <label className="block text-xs font-semibold text-slate-600 dark:text-zinc-400">
+                          Worker Credential Details
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() => setShowRawClaimsJson((v) => !v)}
+                          className="text-xs font-medium text-blue-600 dark:text-blue-400 hover:underline"
+                        >
+                          {showRawClaimsJson ? "Switch to Form Inputs" : "Advanced: Edit Raw JSON"}
+                        </button>
+                      </div>
+                      {showRawClaimsJson ? (
+                        <textarea
+                          rows={5}
+                          className="w-full rounded-lg border border-slate-300 dark:border-zinc-700 bg-white dark:bg-zinc-950 text-slate-900 dark:text-zinc-50 dark:text-zinc-100 p-3 font-mono text-xs"
+                          value={claimsJson}
+                          onChange={(e) => setClaimsJson(e.target.value)}
+                        />
+                      ) : Object.keys(claimsMap).length > 0 ? (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 rounded-lg border border-slate-200 dark:border-zinc-800 bg-slate-50 dark:bg-zinc-950 p-4">
+                          {Object.keys(claimsMap)
+                            .filter((attr) => attr !== "worker_reference")
+                            .map((attr) => {
+                            const isNum = attr === "months_of_experience" || attr === "skill_level";
+                            const isDate =
+                              attr.includes("date") ||
+                              attr.endsWith("_start") ||
+                              attr.endsWith("_end");
+                            const label = attr
+                              .replace(/_/g, " ")
+                              .replace(/\b\w/g, (c) => c.toUpperCase());
+                            return (
+                              <div key={attr}>
+                                <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
+                                  {label}
+                                </label>
+                                <input
+                                  type={isNum ? "number" : isDate ? "date" : "text"}
+                                  className="w-full rounded-lg border border-slate-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-slate-900 dark:text-zinc-100 px-3 py-2 text-sm"
+                                  value={claimsMap[attr] ?? ""}
+                                  onChange={(e) => {
+                                    const next = { ...claimsMap, [attr]: e.target.value };
+                                    setClaimsMap(next);
+                                    setClaimsJson(JSON.stringify(next, null, 2));
+                                  }}
+                                  placeholder={`Enter ${label.toLowerCase()}...`}
+                                  required
+                                />
+                              </div>
+                            );
+                          })}
+                        </div>
+                      ) : (
+                        <div className="rounded-lg border border-dashed border-slate-300 dark:border-zinc-700 px-4 py-3 text-xs text-slate-500 dark:text-zinc-400">
+                          Select a Credential Definition above to load its form fields.
+                        </div>
+                      )}
                     </div>
                     <div className="md:col-span-2">
                       <button
@@ -719,7 +977,13 @@ export default function App() {
                   {lastOfferJson && (
                     <div className="mt-6 pt-6 border-t border-slate-200 dark:border-zinc-800 dark:border-zinc-800 flex flex-wrap gap-6 items-start">
                       <div className="bg-white p-4 rounded-xl border border-slate-200 dark:border-zinc-800 shadow-sm text-center">
-                        <QRCodeSVG value={lastOfferJson} size={200} />
+                        {lastOfferJson.length <= 2000 ? (
+                          <QRCodeSVG value={lastOfferJson} size={200} level="L" />
+                        ) : (
+                          <div className="w-[200px] h-[200px] flex items-center justify-center rounded-lg bg-slate-100 text-xs text-slate-600 p-3">
+                            Payload exceeds single QR capacity ({lastOfferJson.length} chars). Use Copy JSON or multi-frame QR transport.
+                          </div>
+                        )}
                         <div className="text-xs text-slate-500 dark:text-zinc-400 mt-2 font-medium">
                           Scan with Worker Wallet
                         </div>
@@ -732,10 +996,14 @@ export default function App() {
                             </span>
                             <button
                               type="button"
-                              onClick={() => navigator.clipboard?.writeText(lastSignedCredJson)}
+                              onClick={() => {
+                                navigator.clipboard?.writeText(lastSignedCredJson);
+                                setCopiedCred(true);
+                                setTimeout(() => setCopiedCred(false), 2000);
+                              }}
                               className="rounded-md border border-slate-300 bg-white hover:bg-slate-50 dark:bg-zinc-950 dark:hover:bg-zinc-800/60 px-2.5 py-1 text-xs font-semibold text-slate-700 dark:text-zinc-300"
                             >
-                              Copy JSON
+                              {copiedCred ? "Copied!" : "Copy JSON"}
                             </button>
                           </div>
                           <pre className="rounded-xl bg-slate-950 text-slate-100 p-4 text-xs overflow-x-auto max-h-56">
@@ -835,16 +1103,55 @@ export default function App() {
                     </form>
                   </div>
 
-                  <div className="bg-white dark:bg-zinc-900 rounded-xl border border-slate-200 dark:border-zinc-800 dark:border-zinc-800 p-6 shadow-sm">
-                    <h3 className="text-base font-semibold text-slate-900 dark:text-zinc-50 mb-3">
-                      Co-Attest Child Issuer Offer
+                  <div className="bg-white dark:bg-zinc-900 rounded-xl border border-slate-200 dark:border-zinc-800 dark:border-zinc-800 p-6 shadow-sm space-y-4">
+                    <h3 className="text-base font-semibold text-slate-900 dark:text-zinc-50">
+                      Co-Attest Child Issuer Offer ({pendingCoAttests.length} pending)
                     </h3>
+                    {coAttestSuccess && (
+                      <div className="rounded-lg border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/60 px-4 py-2.5 text-sm text-emerald-700 dark:text-emerald-300">
+                        {coAttestSuccess}
+                      </div>
+                    )}
+                    {pendingCoAttests.length > 0 && (
+                      <div className="overflow-x-auto rounded-lg border border-slate-200 dark:border-zinc-800">
+                        <table className="w-full text-left text-sm">
+                          <thead className="bg-slate-50 dark:bg-zinc-950 text-xs uppercase text-slate-500 dark:text-zinc-400">
+                            <tr>
+                              <th className="px-4 py-2.5">Child Org</th>
+                              <th className="px-4 py-2.5">Worker Ref</th>
+                              <th className="px-4 py-2.5">Type</th>
+                              <th className="px-4 py-2.5">Offer ID</th>
+                              <th className="px-4 py-2.5">Action</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-200 dark:divide-zinc-800">
+                            {pendingCoAttests.map((p) => (
+                              <tr key={p.id}>
+                                <td className="px-4 py-2.5 font-medium">{dirNames[p.organisation_id] ?? p.organisation_id}</td>
+                                <td className="px-4 py-2.5">{p.worker_reference}</td>
+                                <td className="px-4 py-2.5">{p.credential_type}</td>
+                                <td className="px-4 py-2.5 font-mono text-xs">{p.id}</td>
+                                <td className="px-4 py-2.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => approveCoAttestById(p.id)}
+                                    className="rounded-md bg-emerald-600 hover:bg-emerald-700 px-3 py-1 text-xs font-semibold text-white"
+                                  >
+                                    Approve Co-Attestation
+                                  </button>
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
                     <form onSubmit={handleCoAttest} className="flex gap-3">
                       <input
                         className="flex-1 rounded-lg border border-slate-300 dark:border-zinc-700 bg-white dark:bg-zinc-950 text-slate-900 dark:text-zinc-50 dark:text-zinc-100 px-3 py-2 text-sm"
                         value={coAttestOfferId}
                         onChange={(e) => setCoAttestOfferId(e.target.value)}
-                        placeholder="Paste Tier 3 Credential Offer ID..."
+                        placeholder="Or paste Tier 3 Credential Offer ID..."
                         required
                       />
                       <button
@@ -903,6 +1210,55 @@ export default function App() {
             </div>
           )}
 
+          {modalQrData && (
+            <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+              <div className="w-full max-w-md rounded-xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-6 shadow-xl space-y-4">
+                <div className="flex items-center justify-between">
+                  <h4 className="text-base font-semibold text-slate-900 dark:text-zinc-50">
+                    Credential Offer QR ({modalQrData.workerRef})
+                  </h4>
+                  <button
+                    type="button"
+                    onClick={() => setModalQrData(null)}
+                    className="rounded-md border border-slate-300 dark:border-zinc-700 px-2.5 py-1 text-xs font-medium text-slate-600 dark:text-zinc-300"
+                  >
+                    Close
+                  </button>
+                </div>
+                <div className="flex justify-center bg-white p-4 rounded-xl border border-slate-200">
+                  {modalQrData.qrValue.length <= 2000 ? (
+                    <QRCodeSVG value={modalQrData.qrValue} size={220} level="L" />
+                  ) : (
+                    <div className="text-xs text-slate-600 p-4 text-center">
+                      Payload exceeds single QR capacity ({modalQrData.qrValue.length} chars). Copy the DIDComm URL below.
+                    </div>
+                  )}
+                </div>
+                {modalQrData.didcommUrl && (
+                  <div className="space-y-1">
+                    <div className="text-xs font-medium text-slate-600 dark:text-zinc-400">
+                      DIDComm Invitation URL
+                    </div>
+                    <div className="flex gap-2">
+                      <input
+                        readOnly
+                        value={modalQrData.didcommUrl}
+                        className="flex-1 rounded-lg border border-slate-300 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 px-2.5 py-1.5 font-mono text-xs text-slate-700 dark:text-zinc-300"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => navigator.clipboard?.writeText(modalQrData.didcommUrl!)}
+                        className="rounded-lg bg-blue-600 hover:bg-blue-700 px-3 py-1.5 text-xs font-semibold text-white"
+                      >
+                        Copy
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
           {activeTab === "history" && (
             <div className="bg-white dark:bg-zinc-900 rounded-xl border border-slate-200 dark:border-zinc-800 dark:border-zinc-800 shadow-sm overflow-hidden">
               <div className="px-6 py-4 border-b border-slate-200 dark:border-zinc-800 dark:border-zinc-800 flex items-center justify-between">
@@ -910,12 +1266,28 @@ export default function App() {
                   Issuance History ({issuances.length})
                 </h3>
                 <button
-                  onClick={() => token && refreshDashboard(token)}
-                  className="rounded-lg border border-slate-300 bg-white hover:bg-slate-50 dark:bg-zinc-950 dark:hover:bg-zinc-800/60 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-zinc-300"
+                  onClick={async () => {
+                    if (!token) return;
+                    setRefreshingHistory(true);
+                    setHistoryFeedback(null);
+                    try {
+                      await refreshDashboard(token);
+                      setHistoryFeedback("Issuance history refreshed.");
+                    } finally {
+                      setRefreshingHistory(false);
+                    }
+                  }}
+                  disabled={refreshingHistory}
+                  className="rounded-lg border border-slate-300 bg-white hover:bg-slate-50 dark:bg-zinc-950 dark:hover:bg-zinc-800/60 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-zinc-300 disabled:opacity-60"
                 >
-                  Refresh Status
+                  {refreshingHistory ? "Refreshing..." : "Refresh Status"}
                 </button>
               </div>
+              {historyFeedback && (
+                <div className="mx-6 mt-4 rounded-lg border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/60 px-4 py-2 text-xs text-blue-800 dark:text-blue-200">
+                  {historyFeedback}
+                </div>
+              )}
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-sm">
                   <thead className="bg-slate-50 dark:bg-zinc-950 dark:bg-zinc-950 text-xs uppercase text-slate-500 dark:text-zinc-400 dark:text-zinc-400">
@@ -944,24 +1316,76 @@ export default function App() {
                           </div>
                         </td>
                         <td className="px-6 py-3 flex items-center gap-2">
-                          {item.status === "offered" && item.credo_exchange_id && (
+                          {item.status === "offered" && (
                             <button
+                              type="button"
                               onClick={async () => {
                                 if (!token) return;
+                                setError(null);
                                 try {
-                                  await apiRequest(
+                                  const qr = await apiRequest<{
+                                    offer_id: string;
+                                    worker_reference: string;
+                                    didcomm_invitation_url?: string | null;
+                                    short_invitation_url?: string | null;
+                                  }>(`/api/v1/credentials/offers/${item.id}/qr`, {}, token);
+                                  const shortUrl = qr.short_invitation_url ?? null;
+                                  const rawUrl = qr.didcomm_invitation_url ?? null;
+                                  const compact = { ...qr };
+                                  if (rawUrl && JSON.stringify(qr).length > 1800) {
+                                    delete compact.didcomm_invitation_url;
+                                  }
+                                  const qrValue =
+                                    shortUrl ||
+                                    (rawUrl && rawUrl.length <= 1800
+                                      ? rawUrl
+                                      : JSON.stringify(compact));
+                                  setModalQrData({
+                                    offerId: qr.offer_id,
+                                    workerRef: qr.worker_reference,
+                                    qrValue,
+                                    didcommUrl: shortUrl || rawUrl,
+                                  });
+                                } catch (err) {
+                                  setError((err as Error).message);
+                                }
+                              }}
+                              className="rounded-md border border-slate-300 dark:border-zinc-700 bg-white dark:bg-zinc-950 hover:bg-slate-50 dark:hover:bg-zinc-800 px-2.5 py-1 text-xs font-semibold text-slate-700 dark:text-zinc-200"
+                            >
+                              View QR
+                            </button>
+                          )}
+                          {item.status === "offered" && item.credo_exchange_id && (
+                            <button
+                              disabled={syncingOfferId === item.id}
+                              onClick={async () => {
+                                if (!token) return;
+                                setError(null);
+                                setHistoryFeedback(null);
+                                setSyncingOfferId(item.id);
+                                try {
+                                  const updated = await apiRequest<{
+                                    id: string;
+                                    status: string;
+                                    credo_state?: string | null;
+                                  }>(
                                     `/api/v1/credentials/offers/${item.id}/sync-credo`,
                                     { method: "POST" },
                                     token
                                   );
                                   await refreshDashboard(token);
+                                  setHistoryFeedback(
+                                    `Synced ${item.worker_reference}: Credo state = '${updated.credo_state ?? "unknown"}', status = '${updated.status}'.`
+                                  );
                                 } catch (err) {
                                   setError((err as Error).message);
+                                } finally {
+                                  setSyncingOfferId(null);
                                 }
                               }}
-                              className="rounded-md bg-blue-600 hover:bg-blue-700 px-2.5 py-1 text-xs font-semibold text-white"
+                              className="rounded-md bg-blue-600 hover:bg-blue-700 px-2.5 py-1 text-xs font-semibold text-white disabled:opacity-60"
                             >
-                              Sync Credo
+                              {syncingOfferId === item.id ? "Syncing..." : "Sync Credo"}
                             </button>
                           )}
                           {item.status === "issued" && (
@@ -977,6 +1401,55 @@ export default function App() {
                     ))}
                   </tbody>
                 </table>
+              </div>
+            </div>
+          )}
+
+          {modalQrData && (
+            <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+              <div className="w-full max-w-md rounded-xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-6 shadow-xl space-y-4">
+                <div className="flex items-center justify-between">
+                  <h4 className="text-base font-semibold text-slate-900 dark:text-zinc-50">
+                    Credential Offer QR ({modalQrData.workerRef})
+                  </h4>
+                  <button
+                    type="button"
+                    onClick={() => setModalQrData(null)}
+                    className="rounded-md border border-slate-300 dark:border-zinc-700 px-2.5 py-1 text-xs font-medium text-slate-600 dark:text-zinc-300"
+                  >
+                    Close
+                  </button>
+                </div>
+                <div className="flex justify-center bg-white p-4 rounded-xl border border-slate-200">
+                  {modalQrData.qrValue.length <= 2000 ? (
+                    <QRCodeSVG value={modalQrData.qrValue} size={220} level="L" />
+                  ) : (
+                    <div className="text-xs text-slate-600 p-4 text-center">
+                      Payload exceeds single QR capacity ({modalQrData.qrValue.length} chars). Copy the DIDComm URL below.
+                    </div>
+                  )}
+                </div>
+                {modalQrData.didcommUrl && (
+                  <div className="space-y-1">
+                    <div className="text-xs font-medium text-slate-600 dark:text-zinc-400">
+                      DIDComm Invitation URL
+                    </div>
+                    <div className="flex gap-2">
+                      <input
+                        readOnly
+                        value={modalQrData.didcommUrl}
+                        className="flex-1 rounded-lg border border-slate-300 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 px-2.5 py-1.5 font-mono text-xs text-slate-700 dark:text-zinc-300"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => navigator.clipboard?.writeText(modalQrData.didcommUrl!)}
+                        className="rounded-lg bg-blue-600 hover:bg-blue-700 px-3 py-1.5 text-xs font-semibold text-white"
+                      >
+                        Copy
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
           )}
@@ -1058,6 +1531,103 @@ export default function App() {
                     ))}
                   </tbody>
                 </table>
+              </div>
+            </div>
+          )}
+          {modalQrData && (
+            <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+              <div className="w-full max-w-md rounded-xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-6 shadow-xl space-y-4">
+                <div className="flex items-center justify-between">
+                  <h4 className="text-base font-semibold text-slate-900 dark:text-zinc-50">
+                    Credential Offer QR ({modalQrData.workerRef})
+                  </h4>
+                  <button
+                    type="button"
+                    onClick={() => setModalQrData(null)}
+                    className="rounded-md border border-slate-300 dark:border-zinc-700 px-2.5 py-1 text-xs font-medium text-slate-600 dark:text-zinc-300"
+                  >
+                    Close
+                  </button>
+                </div>
+                <div className="flex justify-center bg-white p-4 rounded-xl border border-slate-200">
+                  {modalQrData.qrValue.length <= 2000 ? (
+                    <QRCodeSVG value={modalQrData.qrValue} size={220} level="L" />
+                  ) : (
+                    <div className="text-xs text-slate-600 p-4 text-center">
+                      Payload exceeds single QR capacity ({modalQrData.qrValue.length} chars). Copy the DIDComm URL below.
+                    </div>
+                  )}
+                </div>
+                {modalQrData.didcommUrl && (
+                  <div className="space-y-1">
+                    <div className="text-xs font-medium text-slate-600 dark:text-zinc-400">
+                      DIDComm Invitation URL
+                    </div>
+                    <div className="flex gap-2">
+                      <input
+                        readOnly
+                        value={modalQrData.didcommUrl}
+                        className="flex-1 rounded-lg border border-slate-300 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 px-2.5 py-1.5 font-mono text-xs text-slate-700 dark:text-zinc-300"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => navigator.clipboard?.writeText(modalQrData.didcommUrl!)}
+                        className="rounded-lg bg-blue-600 hover:bg-blue-700 px-3 py-1.5 text-xs font-semibold text-white"
+                      >
+                        Copy
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {modalQrData && (
+            <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+              <div className="w-full max-w-md rounded-xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-6 shadow-xl space-y-4">
+                <div className="flex items-center justify-between">
+                  <h4 className="text-base font-semibold text-slate-900 dark:text-zinc-50">
+                    Credential Offer QR ({modalQrData.workerRef})
+                  </h4>
+                  <button
+                    type="button"
+                    onClick={() => setModalQrData(null)}
+                    className="rounded-md border border-slate-300 dark:border-zinc-700 px-2.5 py-1 text-xs font-medium text-slate-600 dark:text-zinc-300"
+                  >
+                    Close
+                  </button>
+                </div>
+                <div className="flex justify-center bg-white p-4 rounded-xl border border-slate-200">
+                  {modalQrData.qrValue.length <= 2000 ? (
+                    <QRCodeSVG value={modalQrData.qrValue} size={220} level="L" />
+                  ) : (
+                    <div className="text-xs text-slate-600 p-4 text-center">
+                      Payload exceeds single QR capacity ({modalQrData.qrValue.length} chars). Copy the DIDComm URL below.
+                    </div>
+                  )}
+                </div>
+                {modalQrData.didcommUrl && (
+                  <div className="space-y-1">
+                    <div className="text-xs font-medium text-slate-600 dark:text-zinc-400">
+                      DIDComm Invitation URL
+                    </div>
+                    <div className="flex gap-2">
+                      <input
+                        readOnly
+                        value={modalQrData.didcommUrl}
+                        className="flex-1 rounded-lg border border-slate-300 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 px-2.5 py-1.5 font-mono text-xs text-slate-700 dark:text-zinc-300"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => navigator.clipboard?.writeText(modalQrData.didcommUrl!)}
+                        className="rounded-lg bg-blue-600 hover:bg-blue-700 px-3 py-1.5 text-xs font-semibold text-white"
+                      >
+                        Copy
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
           )}

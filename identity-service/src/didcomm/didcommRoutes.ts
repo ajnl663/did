@@ -9,7 +9,26 @@ export function createDidCommRouter(ctx: IdentityAgentContext): Router {
     return (ctx.agent.modules as unknown as { didcomm: DidCommApi<any> }).didcomm;
   }
 
+  function getPublicBaseUrl(): string {
+    const port = process.env.PORT || 3100;
+    return (process.env.PUBLIC_URL || `http://localhost:${port}`).replace(/\/+$/, "");
+  }
+
   // --- Connections & OOB Invitations ---
+
+  router.get("/oob/:outOfBandId", async (req, res) => {
+    try {
+      const didcomm = getDidComm();
+      const record = await didcomm.oob.findById(req.params.outOfBandId);
+      if (!record) {
+        res.status(404).json({ detail: "Out-of-band invitation not found" });
+        return;
+      }
+      res.type("application/json").json(record.outOfBandInvitation.toJSON());
+    } catch (err) {
+      res.status(500).json({ detail: (err as Error).message });
+    }
+  });
 
   router.post("/invitations", async (req, res) => {
     try {
@@ -21,10 +40,12 @@ export function createDidCommRouter(ctx: IdentityAgentContext): Router {
       });
       const domain = ctx.didcommEndpoint;
       const invitationUrl = record.outOfBandInvitation.toUrl({ domain });
+      const shortInvitationUrl = `${getPublicBaseUrl()}/didcomm/oob/${record.id}`;
       res.status(201).json({
         outOfBandId: record.id,
         state: record.state,
         invitationUrl,
+        shortInvitationUrl,
         invitation: record.outOfBandInvitation.toJSON(),
       });
     } catch (err) {
@@ -164,6 +185,7 @@ export function createDidCommRouter(ctx: IdentityAgentContext): Router {
       });
       const domain = ctx.didcommEndpoint;
       const invitationUrl = oobRecord.outOfBandInvitation.toUrl({ domain });
+      const shortInvitationUrl = `${getPublicBaseUrl()}/didcomm/oob/${oobRecord.id}`;
 
       res.status(201).json({
         exchangeId: credentialExchangeRecord.id,
@@ -173,6 +195,7 @@ export function createDidCommRouter(ctx: IdentityAgentContext): Router {
         protocolVersion: credentialExchangeRecord.protocolVersion,
         mode: "oob",
         invitationUrl,
+        shortInvitationUrl,
         invitation: oobRecord.outOfBandInvitation.toJSON(),
       });
     } catch (err) {
@@ -210,6 +233,24 @@ export function createDidCommRouter(ctx: IdentityAgentContext): Router {
         return;
       }
       const formatData = await didcomm.credentials.getFormatData(record.id);
+      let invitationUrl: string | null = null;
+      let shortInvitationUrl: string | null = null;
+      try {
+        const oobRecords = await didcomm.oob.getAll();
+        const matchedOob = oobRecords.find((o: any) =>
+          o.outOfBandInvitation?.getRequests?.()?.some((r: any) =>
+            JSON.stringify(r).includes(record.threadId)
+          )
+        );
+        if (matchedOob) {
+          invitationUrl = matchedOob.outOfBandInvitation.toUrl({
+            domain: ctx.didcommEndpoint,
+          });
+          shortInvitationUrl = `${getPublicBaseUrl()}/didcomm/oob/${matchedOob.id}`;
+        }
+      } catch {
+        // OOB lookup optional
+      }
       res.json({
         exchangeId: record.id,
         threadId: record.threadId,
@@ -219,6 +260,8 @@ export function createDidCommRouter(ctx: IdentityAgentContext): Router {
         errorMessage: record.errorMessage,
         createdAt: record.createdAt,
         updatedAt: record.updatedAt,
+        invitationUrl,
+        shortInvitationUrl,
         formatData,
       });
     } catch (err) {
@@ -338,6 +381,7 @@ export function createDidCommRouter(ctx: IdentityAgentContext): Router {
       });
       const domain = ctx.didcommEndpoint;
       const invitationUrl = oobRecord.outOfBandInvitation.toUrl({ domain });
+      const shortInvitationUrl = `${getPublicBaseUrl()}/didcomm/oob/${oobRecord.id}`;
 
       res.status(201).json({
         exchangeId: proofRecord.id,
@@ -347,6 +391,7 @@ export function createDidCommRouter(ctx: IdentityAgentContext): Router {
         isVerified: proofRecord.isVerified,
         mode: "oob",
         invitationUrl,
+        shortInvitationUrl,
         invitation: oobRecord.outOfBandInvitation.toJSON(),
       });
     } catch (err) {

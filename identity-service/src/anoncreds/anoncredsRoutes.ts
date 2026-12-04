@@ -137,11 +137,24 @@ export function createAnonCredsRouter(ctx: IdentityAgentContext): Router {
       }
 
       const revEnabled = Boolean(supportRevocation);
+      const resolvedTag = tag ? String(tag).trim() : "default";
+      const existingCredDefs = await anoncreds.getCreatedCredentialDefinitions({
+        issuerId,
+        schemaId: String(schemaId),
+        tag: resolvedTag,
+      });
+      if (existingCredDefs.length > 0) {
+        res.status(409).json({
+          detail: `Credential definition with tag '${resolvedTag}' already exists for this issuer and schema (${existingCredDefs[0].credentialDefinitionId}). Please use a unique tag (e.g. '${resolvedTag}-v2').`,
+        });
+        return;
+      }
+
       const result = await anoncreds.registerCredentialDefinition({
         credentialDefinition: {
           issuerId,
           schemaId: String(schemaId),
-          tag: tag ? String(tag) : "default",
+          tag: resolvedTag,
         },
         options: {
           supportRevocation: revEnabled,
@@ -175,7 +188,7 @@ export function createAnonCredsRouter(ctx: IdentityAgentContext): Router {
           revocationRegistryDefinition: {
             issuerId,
             credentialDefinitionId,
-            tag: `${tag ? String(tag) : "default"}-rev-1`,
+            tag: `${resolvedTag}-rev-${Date.now()}`,
             maximumCredentialNumber: Number(maxCredNum || 100),
           },
           options: {

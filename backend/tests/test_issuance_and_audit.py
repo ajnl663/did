@@ -162,12 +162,25 @@ def test_schemas_cred_defs_co_attested_issuance_and_audit_chain(client):
     )
     assert premature.status_code == 400
 
+    # NGO sees the pending co-attestation offer in its queue
+    pending_res = client.get(
+        "/api/v1/credentials/pending-co-attestation", headers=ngo_h
+    )
+    assert pending_res.status_code == 200
+    assert any(item["id"] == offer_id for item in pending_res.json())
+
     # NGO co-attests -> offered
     co_res = client.post(
         f"/api/v1/credentials/offers/{offer_id}/co-attest", headers=ngo_h
     )
     assert co_res.status_code == 200
     assert co_res.json()["status"] == "offered"
+
+    pending_after = client.get(
+        "/api/v1/credentials/pending-co-attestation", headers=ngo_h
+    )
+    assert pending_after.status_code == 200
+    assert not any(item["id"] == offer_id for item in pending_after.json())
 
     # Worker accepts -> issued
     accept_res = client.post(

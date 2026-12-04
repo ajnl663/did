@@ -141,6 +141,27 @@ def update_organisation_status(
     return org
 
 
+@router.post("/{org_id}/reapply", response_model=OrganisationResponse)
+def reapply_organisation(
+    org_id: str,
+    current_user: CurrentUserDep,
+    db: DbDep,
+) -> Organisation:
+    _ensure_org_access(current_user, org_id)
+    org = db.get(Organisation, org_id)
+    if not org:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Organisation not found")
+    if org.status not in {OrganisationStatus.REVOKED.value, OrganisationStatus.SUSPENDED.value}:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Only revoked or suspended organisations can re-apply (current status: {org.status})",
+        )
+    org.status = OrganisationStatus.PENDING.value
+    db.commit()
+    db.refresh(org)
+    return org
+
+
 @router.get("/{org_id}/staff", response_model=list[UserResponse])
 def list_organisation_staff(
     org_id: str,

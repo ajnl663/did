@@ -50,6 +50,7 @@ def create_proof_request(
     credo_exchange_id: str | None = None
     credo_state: str | None = None
     didcomm_invitation_url: str | None = None
+    short_invitation_url: str | None = None
     if payload.create_credo_request or payload.connection_id:
         now_sec = int(now.timestamp())
         req_attrs = {
@@ -76,6 +77,7 @@ def create_proof_request(
             credo_exchange_id = credo_res.get("exchangeId")
             credo_state = credo_res.get("state")
             didcomm_invitation_url = credo_res.get("invitationUrl")
+            short_invitation_url = credo_res.get("shortInvitationUrl")
         except IdentityServiceError as exc:
             raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
 
@@ -106,6 +108,7 @@ def create_proof_request(
         "expiresAt": expires_at.isoformat(),
         "credo_exchange_id": credo_exchange_id,
         "didcomm_invitation_url": didcomm_invitation_url,
+        "short_invitation_url": short_invitation_url,
     }
     return ProofRequestResponse(
         id=req.id,

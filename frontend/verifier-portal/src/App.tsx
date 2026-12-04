@@ -111,6 +111,19 @@ export default function App() {
   const [password, setPassword] = useState("");
   const [fullName, setFullName] = useState("");
 
+  const [showCustomPolicy, setShowCustomPolicy] = useState(false);
+  const [customPolicyName, setCustomPolicyName] = useState("");
+  const [customCredType, setCustomCredType] = useState("work_history");
+  const [customMinTier, setCustomMinTier] = useState("3");
+  const [customCoAttest, setCustomCoAttest] = useState(false);
+  const [customReqAttrs, setCustomReqAttrs] = useState("work_category");
+  const [customPredAttr, setCustomPredAttr] = useState("");
+  const [customPredOp, setCustomPredOp] = useState(">=");
+  const [customPredVal, setCustomPredVal] = useState("12");
+  const [customStaleBehavior, setCustomStaleBehavior] = useState("flag");
+  const [useCredoRequest, setUseCredoRequest] = useState(false);
+  const [bundleSyncMsg, setBundleSyncMsg] = useState<string | null>(null);
+
   useEffect(() => {
     apiRequest<HealthResponse>("/health")
       .then(setHealth)
@@ -185,6 +198,7 @@ export default function App() {
   async function handleDownloadBundle() {
     if (!token) return;
     setError(null);
+    setBundleSyncMsg(null);
     try {
       const bundle = await apiRequest<BrowserTrustBundle>(
         "/api/v1/trust-bundles/latest",
@@ -198,6 +212,7 @@ export default function App() {
       localStorage.setItem(BUNDLE_KEY, JSON.stringify(bundle));
       setOfflineBundle(bundle);
       setBundleAuthenticated(true);
+      setBundleSyncMsg(`Synced Trust Bundle v${bundle.version} (${bundle.payload.organisations.length} organisations).`);
     } catch (err) {
       setError((err as Error).message);
     }
@@ -209,6 +224,53 @@ export default function App() {
     try {
       await apiRequest("/api/v1/policies/bootstrap-defaults", { method: "POST" }, token);
       await refreshAll(token);
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  }
+
+  async function handleCreateCustomPolicy(e: FormEvent) {
+    e.preventDefault();
+    if (!token) return;
+    setError(null);
+    const required_attributes = customReqAttrs
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const required_predicates = customPredAttr.trim()
+      ? [
+          {
+            attribute: customPredAttr.trim(),
+            operator: customPredOp,
+            value: Number(customPredVal || 0),
+          },
+        ]
+      : [];
+    try {
+      const created = await apiRequest<Policy>(
+        "/api/v1/policies",
+        {
+          method: "POST",
+          body: JSON.stringify({
+            name: customPolicyName.trim(),
+            credential_type: customCredType,
+            min_issuer_tier: Number(customMinTier),
+            max_chain_depth: 3,
+            co_attestation_required: customCoAttest,
+            revocation_mechanism: "accumulator",
+            max_bundle_age_hours: 168,
+            stale_behavior: customStaleBehavior,
+            required_attributes,
+            required_predicates,
+            accepted_issuer_categories: [],
+          }),
+        },
+        token
+      );
+      setCustomPolicyName("");
+      setShowCustomPolicy(false);
+      await refreshAll(token);
+      setSelectedPolicyId(created.id);
     } catch (err) {
       setError((err as Error).message);
     }
@@ -251,7 +313,10 @@ export default function App() {
         "/api/v1/verification/requests",
         {
           method: "POST",
-          body: JSON.stringify({ policy_id: selectedPolicyId }),
+          body: JSON.stringify({
+            policy_id: selectedPolicyId,
+            create_credo_request: useCredoRequest,
+          }),
         },
         token
       );
@@ -473,14 +538,130 @@ export default function App() {
                 1. Select Verification Policy ({displayedPolicies.length})
               </h3>
               {!offlineMode && token && (
-                <button
-                  onClick={handleBootstrapPolicies}
-                  className="rounded-lg border border-slate-300 bg-white hover:bg-slate-50 dark:bg-zinc-950 dark:hover:bg-zinc-800/60 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-zinc-300"
-                >
-                  Load Default Policies
-                </button>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowCustomPolicy(!showCustomPolicy)}
+                    className="rounded-lg bg-blue-600 hover:bg-blue-700 dark:bg-blue-500 dark:hover:bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white"
+                  >
+                    {showCustomPolicy ? "Close Custom Policy" : "+ Create Custom Policy"}
+                  </button>
+                  <button
+                    onClick={handleBootstrapPolicies}
+                    className="rounded-lg border border-slate-300 bg-white hover:bg-slate-50 dark:bg-zinc-950 dark:hover:bg-zinc-800/60 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-zinc-300"
+                  >
+                    Load Default Policies
+                  </button>
+                </div>
               )}
             </div>
+            {!offlineMode && showCustomPolicy && (
+              <form onSubmit={handleCreateCustomPolicy} className="mb-4 rounded-lg border border-slate-200 dark:border-zinc-800 bg-slate-50 dark:bg-zinc-950 p-4 grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
+                <div className="md:col-span-3">
+                  <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">Policy Name</label>
+                  <input
+                    className="w-full rounded-lg border border-slate-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-3 py-2 text-sm text-slate-900 dark:text-zinc-100"
+                    placeholder="e.g. Site Mason 12m+"
+                    value={customPolicyName}
+                    onChange={(e) => setCustomPolicyName(e.target.value)}
+                    required
+                  />
+                </div>
+                <div className="md:col-span-2">
+                  <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">Credential Type</label>
+                  <select
+                    className="w-full rounded-lg border border-slate-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-3 py-2 text-sm text-slate-900 dark:text-zinc-100"
+                    value={customCredType}
+                    onChange={(e) => setCustomCredType(e.target.value)}
+                  >
+                    <option value="identity">identity</option>
+                    <option value="work_history">work_history</option>
+                    <option value="skill">skill</option>
+                    <option value="welfare_eligibility">welfare_eligibility</option>
+                  </select>
+                </div>
+                <div className="md:col-span-2">
+                  <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">Max Issuer Tier</label>
+                  <select
+                    className="w-full rounded-lg border border-slate-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-3 py-2 text-sm text-slate-900 dark:text-zinc-100"
+                    value={customMinTier}
+                    onChange={(e) => setCustomMinTier(e.target.value)}
+                  >
+                    <option value="1">Tier 1 Only</option>
+                    <option value="2">Up to Tier 2</option>
+                    <option value="3">Up to Tier 3</option>
+                  </select>
+                </div>
+                <div className="md:col-span-3">
+                  <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">Required Attributes (csv)</label>
+                  <input
+                    className="w-full rounded-lg border border-slate-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-3 py-2 text-sm text-slate-900 dark:text-zinc-100"
+                    value={customReqAttrs}
+                    onChange={(e) => setCustomReqAttrs(e.target.value)}
+                  />
+                </div>
+                <div className="md:col-span-2">
+                  <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">Stale Policy</label>
+                  <select
+                    className="w-full rounded-lg border border-slate-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-3 py-2 text-sm text-slate-900 dark:text-zinc-100"
+                    value={customStaleBehavior}
+                    onChange={(e) => setCustomStaleBehavior(e.target.value)}
+                  >
+                    <option value="reject">reject</option>
+                    <option value="flag">flag</option>
+                    <option value="accept">accept</option>
+                  </select>
+                </div>
+                <div className="md:col-span-4">
+                  <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">Optional Predicate Attribute</label>
+                  <input
+                    className="w-full rounded-lg border border-slate-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-3 py-2 text-sm text-slate-900 dark:text-zinc-100"
+                    placeholder="e.g. months_of_experience (leave blank for none)"
+                    value={customPredAttr}
+                    onChange={(e) => setCustomPredAttr(e.target.value)}
+                  />
+                </div>
+                <div className="md:col-span-2">
+                  <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">Operator</label>
+                  <select
+                    className="w-full rounded-lg border border-slate-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-3 py-2 text-sm text-slate-900 dark:text-zinc-100"
+                    value={customPredOp}
+                    onChange={(e) => setCustomPredOp(e.target.value)}
+                  >
+                    <option value=">=">&gt;=</option>
+                    <option value=">">&gt;</option>
+                    <option value="<=">&lt;=</option>
+                    <option value="<">&lt;</option>
+                  </select>
+                </div>
+                <div className="md:col-span-2">
+                  <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">Threshold</label>
+                  <input
+                    type="number"
+                    className="w-full rounded-lg border border-slate-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-3 py-2 text-sm text-slate-900 dark:text-zinc-100"
+                    value={customPredVal}
+                    onChange={(e) => setCustomPredVal(e.target.value)}
+                  />
+                </div>
+                <div className="md:col-span-2 flex items-center gap-2 text-xs text-slate-700 dark:text-zinc-300 pb-2">
+                  <input
+                    type="checkbox"
+                    checked={customCoAttest}
+                    onChange={(e) => setCustomCoAttest(e.target.checked)}
+                    className="h-4 w-4 rounded border-slate-300 text-blue-600"
+                  />
+                  <span>Require Co-Attest</span>
+                </div>
+                <div className="md:col-span-2">
+                  <button
+                    type="submit"
+                    className="w-full rounded-lg bg-emerald-600 hover:bg-emerald-700 px-3 py-2 text-sm font-semibold text-white"
+                  >
+                    Save Policy
+                  </button>
+                </div>
+              </form>
+            )}
             <form onSubmit={handleCreateRequest} className="flex flex-col sm:flex-row gap-3">
               <select
                 className="flex-1 rounded-lg border border-slate-300 dark:border-zinc-700 px-3 py-2 text-sm bg-white dark:bg-zinc-950 text-slate-900 dark:text-zinc-50 dark:text-zinc-100"
@@ -495,6 +676,17 @@ export default function App() {
                   </option>
                 ))}
               </select>
+              {!offlineMode && (
+                <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-zinc-300 px-2">
+                  <input
+                    type="checkbox"
+                    checked={useCredoRequest}
+                    onChange={(e) => setUseCredoRequest(e.target.checked)}
+                    className="h-4 w-4 rounded border-slate-300 text-blue-600"
+                  />
+                  <span>Credo DIDComm</span>
+                </label>
+              )}
               <button
                 type="submit"
                 className="rounded-lg bg-blue-600 hover:bg-blue-700 dark:bg-blue-500 dark:hover:bg-blue-600 px-5 py-2 text-sm font-semibold text-white"
@@ -517,7 +709,30 @@ export default function App() {
 
               <div className="flex flex-wrap gap-6 items-start">
                 <div className="bg-white p-4 rounded-xl border border-slate-200 dark:border-zinc-800 shadow-sm text-center">
-                  <QRCodeSVG value={JSON.stringify(activeRequest.qr_payload)} size={180} />
+                  {(() => {
+                    const shortUrl =
+                      typeof activeRequest.qr_payload.short_invitation_url === "string"
+                        ? activeRequest.qr_payload.short_invitation_url
+                        : null;
+                    if (shortUrl) {
+                      return <QRCodeSVG value={shortUrl} size={180} level="L" />;
+                    }
+                    const qrCopy = { ...activeRequest.qr_payload };
+                    if (
+                      typeof qrCopy.didcomm_invitation_url === "string" &&
+                      JSON.stringify(qrCopy).length > 1800
+                    ) {
+                      delete qrCopy.didcomm_invitation_url;
+                    }
+                    const qrVal = JSON.stringify(qrCopy);
+                    return qrVal.length <= 2000 ? (
+                      <QRCodeSVG value={qrVal} size={180} level="L" />
+                    ) : (
+                      <div className="w-[180px] h-[180px] flex items-center justify-center rounded-lg bg-slate-100 text-xs text-slate-600 p-3">
+                        Request QR too large ({qrVal.length} chars); use JSON payload.
+                      </div>
+                    );
+                  })()}
                   <div className="text-xs text-slate-500 dark:text-zinc-400 mt-2 font-medium">
                     Request QR Code
                   </div>
@@ -642,12 +857,19 @@ export default function App() {
             )}
           </div>
           {token && (
-            <button
-              onClick={handleDownloadBundle}
-              className="rounded-lg bg-blue-600 hover:bg-blue-700 dark:bg-blue-500 dark:hover:bg-blue-600 px-4 py-2 text-sm font-semibold text-white"
-            >
-              Sync Latest Trust Bundle
-            </button>
+            <div className="flex flex-col items-end gap-2">
+              <button
+                onClick={handleDownloadBundle}
+                className="rounded-lg bg-blue-600 hover:bg-blue-700 dark:bg-blue-500 dark:hover:bg-blue-600 px-4 py-2 text-sm font-semibold text-white"
+              >
+                Sync Latest Trust Bundle
+              </button>
+              {bundleSyncMsg && (
+                <span className="text-xs font-medium text-emerald-700 dark:text-emerald-400">
+                  {bundleSyncMsg}
+                </span>
+              )}
+            </div>
           )}
         </div>
       )}

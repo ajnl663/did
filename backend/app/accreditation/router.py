@@ -267,6 +267,12 @@ def revoke_accreditation(
             detail="Only governance admin or the issuing parent may revoke this accreditation",
         )
 
+    if acc.status == AccreditationStatus.REVOKED.value:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Accreditation is already revoked",
+        )
+
     acc.status = AccreditationStatus.REVOKED.value
     acc.revoked_at = datetime.now(timezone.utc)
     acc.revocation_reason = payload.reason.strip()
