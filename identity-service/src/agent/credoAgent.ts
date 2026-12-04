@@ -20,6 +20,8 @@ import {
 import { LocalTailsFileService } from "../anoncreds/LocalTailsFileService.js";
 import { NativeAnoncreds } from "@hyperledger/anoncreds-nodejs";
 import {
+  DidCommAutoAcceptCredential,
+  DidCommAutoAcceptProof,
   DidCommCredentialV2Protocol,
   DidCommHttpOutboundTransport,
   DidCommModule,
@@ -266,6 +268,7 @@ export async function createIdentityAgent(options?: {
         outbound: [new DidCommHttpOutboundTransport()],
       },
       credentials: {
+        autoAcceptCredentials: DidCommAutoAcceptCredential.ContentApproved,
         credentialProtocols: [
           new DidCommCredentialV2Protocol({
             credentialFormats: [anoncredsCredentialFormat],
@@ -273,6 +276,7 @@ export async function createIdentityAgent(options?: {
         ],
       },
       proofs: {
+        autoAcceptProofs: DidCommAutoAcceptProof.ContentApproved,
         proofProtocols: [
           new DidCommProofV2Protocol({
             proofFormats: [anoncredsProofFormat],

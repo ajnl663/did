@@ -71,7 +71,7 @@ def create_proof_request(
                 requested_attributes=req_attrs or None,
                 requested_predicates=req_preds or None,
                 connection_id=payload.connection_id,
-                non_revoked={"from": now_sec, "to": now_sec},
+                non_revoked={"to": now_sec},
                 label=verifier.full_name,
             )
             credo_exchange_id = credo_res.get("exchangeId")

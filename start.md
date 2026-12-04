@@ -57,6 +57,6 @@ cd /home/solo/Desktop/did_project/mobile/bifold-wallet
 npx react-native run-android
 To Shut Everything Down Later
 bash
-cd /home/solo/von-network && ./manage down
+cd /home/solo/von-network && ./manage stop
 docker stop didwork-postgres didwork-redis
 # Plus Ctrl+C in the identity-service, backend, and 3 portal terminals
